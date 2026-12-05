@@ -9,11 +9,14 @@ const MAX_RETRIES = 5;
 
 function isPgUniqueViolationOnColumn(err: unknown, column: string): boolean {
   if (!(err instanceof QueryFailedError)) return false;
-  const e = err as any;
+  // TypeORM's QueryFailedError copies the driver error's own properties onto
+  // the instance (see QueryFailedError constructor), so `code`/`detail` live
+  // on the error object itself — not only on `driverError`.
+  const pgError = err as QueryFailedError & { code?: string; detail?: string };
   return (
-    e.code === PG_UNIQUE_VIOLATION &&
-    typeof e.detail === 'string' &&
-    e.detail.includes(column)
+    pgError.code === PG_UNIQUE_VIOLATION &&
+    typeof pgError.detail === 'string' &&
+    pgError.detail.includes(column)
   );
 }
 
