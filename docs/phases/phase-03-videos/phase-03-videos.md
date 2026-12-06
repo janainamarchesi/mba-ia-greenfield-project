@@ -27,7 +27,7 @@ Entregar a ingestão de vídeos do StreamTube no `nestjs-project/`: armazenament
 
 1. Adicionar o serviço `minio` ao `nestjs-project/compose.yaml` — porta de API publicada e console; bucket criado na inicialização (per `videos/TD-02`)
 2. Adicionar o serviço `redis` ao `compose.yaml` — com healthcheck, adicionado ao `depends_on` de `nestjs-api` (per `videos/TD-03`)
-3. Adicionar o serviço `videos-worker` ao `compose.yaml` — mesma imagem, com `command` apontando para o entrypoint de worker (`node dist/worker.js`) e `depends_on: db, redis, minio` (per `videos/TD-04`)
+3. Adicionar o serviço `videos-worker` ao `compose.yaml` — mesma imagem, `command: tail -f /dev/null` nesta etapa (o entrypoint `node dist/worker.js` só existe a partir do SI-03.7, que troca o `command`), `depends_on: db, redis, minio` (per `videos/TD-04`)
 4. Instalar `ffmpeg` no `Dockerfile.dev` (`apt-get install -y ffmpeg`, junto de `procps curl`) — o pacote traz `ffmpeg` e `ffprobe` do mesmo release, que é a decisão do `videos/TD-05`. A imagem é compartilhada por `nestjs-api` e `videos-worker` (per `videos/TD-04`), então o binário fica disponível nos dois containers
 5. Criar `src/config/storage.config.ts` e `src/config/queue.config.ts` — `registerAs('storage', ...)` e `registerAs('queue', ...)` (per `phase-01-configuracao-base/TD-03`); registrar ambos em `AppModule`
 6. Estender `src/config/env.validation.ts` (Joi) e `.env.example` com as chaves de storage e queue (per `phase-01-configuracao-base/TD-02`)
@@ -38,10 +38,9 @@ Entregar a ingestão de vídeos do StreamTube no `nestjs-project/`: armazenament
 
 **Acceptance criteria:**
 
-- `docker compose up -d` sobe `minio`, `redis` e `videos-worker` com status `running`
+- `docker compose up -d` sobe `minio`, `redis` e `videos-worker` com status `running` — o worker ainda usa `tail -f /dev/null` nesta etapa; o entrypoint real entra no SI-03.7
 - O bucket configurado existe após a inicialização do `minio`
 - Iniciar a aplicação sem `STORAGE_ACCESS_KEY` ou sem `REDIS_HOST` falha na validação Joi do bootstrap
-- `videos-worker` não expõe porta HTTP
 - `docker compose exec videos-worker ffmpeg -version` e `ffprobe -version` retornam código 0
 
 ---
@@ -213,6 +212,7 @@ Entregar a ingestão de vídeos do StreamTube no `nestjs-project/`: armazenament
 3. Implementar `generateThumbnail(key)` via `ffmpeg -ss <t> -i <in> -frames:v 1 -vf "thumbnail,scale=320:-2" -q:v 2` (per `videos/TD-05`)
 4. Criar `src/videos/video-processing.processor.ts` — `@Processor('video-processing')` estendendo `WorkerHost`; grava `duration_seconds`/`width`/`height`/`thumbnail_key`/`metadata`, `status = 'ready'`; em falha final grava `processing_error` + `status = 'failed'` (per `videos/TD-09`)
 5. Criar `src/worker.ts` — bootstrap Nest sem listener HTTP, com `app.enableShutdownHooks()`; ajustar `nest-cli.json` se necessário
+6. Trocar o `command` do serviço `videos-worker` no `compose.yaml` de `tail -f /dev/null` para `node dist/worker.js`, e confirmar que `npm run build` produz `dist/worker.js` (per `videos/TD-04`)
 
 **Tests:**
 
@@ -231,6 +231,7 @@ Entregar a ingestão de vídeos do StreamTube no `nestjs-project/`: armazenament
 - Processar o mesmo `jobId` duas vezes produz o mesmo resultado (idempotente)
 - Uma falha de FFmpeg após 3 tentativas deixa `status = 'failed'` e `processing_error` preenchido
 - `videos-worker` encerra graciosamente com jobs ativos drenando (sem listener HTTP)
+- `videos-worker` sobe com `node dist/worker.js` e permanece `running` sem expor porta
 
 ---
 
