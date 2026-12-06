@@ -1,14 +1,12 @@
 import { QueryFailedError, type DataSource } from 'typeorm';
 import type { JwtPayload } from '../auth/auth.types';
-import { Channel } from '../channels/entities/channel.entity';
 import {
   FileTooLargeException,
   InvalidPartPlanException,
 } from '../common/exceptions/domain.exception';
 import type { StorageService } from '../storage/storage.service';
 import { CreateUploadDto, MAX_DECLARED_SIZE } from './dto/create-upload.dto';
-import { Video, VideoStatus } from './entities/video.entity';
-import { VideoUpload } from './entities/video-upload.entity';
+import { VideoStatus } from './entities/video.entity';
 import { generatePublicId } from './public-id.util';
 import { VideosService } from './videos.service';
 
@@ -161,8 +159,12 @@ describe('VideosService', () => {
         .mockReturnValueOnce('duplicateid')
         .mockReturnValueOnce('freshid0000');
       manager.save.mockImplementationOnce(async () => {
-        const err = new QueryFailedError('INSERT', [], new Error()) as never;
-        (err as unknown as { code: string }).code = '23505';
+        const err = new QueryFailedError(
+          'INSERT',
+          [],
+          new Error(),
+        ) as QueryFailedError & { code?: string };
+        err.code = '23505';
         throw err;
       });
 
