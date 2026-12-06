@@ -17,11 +17,11 @@ libs:
     context7_id: "/nestjs/bull"
     fetched_at: "2026-12-06T07:45:00-03:00"
   "ioredis":
-    version: "^6.1.1"
+    version: "^5.11.1"
     context7_id: "/redis/ioredis"
     fetched_at: "2026-12-06T07:45:00-03:00"
 sources_mtime:
-  docs/decisions/technical-decisions-videos.md: "2026-12-06T07:49:50-03:00"
+  docs/decisions/technical-decisions-videos.md: "2026-12-06T08:20:59-03:00"
 ---
 
 # Library References — Phase 03 (videos)

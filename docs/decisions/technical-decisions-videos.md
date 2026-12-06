@@ -136,7 +136,9 @@ Postgres-backed job queue with no Nest wrapper.
 
 **Decision:** A (BullMQ v6 + @nestjs/bullmq v12 + Redis 7)
 
-**Libraries:** `bullmq@^6.7.12`, `@nestjs/bullmq@^12.0.2`, `ioredis@^6.1.1`
+**Libraries:** `bullmq@^6.7.12`, `@nestjs/bullmq@^12.0.2`, `ioredis@^5.11.1`
+
+**Note (resolved at install time):** `ioredis@6` cannot be used here — `typeorm@0.3.28` declares `peerOptional ioredis@^5.0.4`, and `bullmq@6` declares `ioredis >=5.0.0`. `ioredis@^5.11.1` is the version that satisfies both, so the project pins 5.x. BullMQ's client APIs used by this phase (`maxRetriesPerRequest: null`, `Worker`/`Queue` connections) are unchanged between 5.x and 6.x.
 
 ---
 

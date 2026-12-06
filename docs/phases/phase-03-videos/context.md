@@ -3,7 +3,7 @@ kind: phase
 name: phase-03-videos
 sources_mtime:
   docs/project-plan.md: "2026-12-05T18:15:38-03:00"
-  docs/decisions/technical-decisions-videos.md: "2026-12-06T07:49:50-03:00"
+  docs/decisions/technical-decisions-videos.md: "2026-12-06T08:20:59-03:00"
   docs/decisions/technical-decisions-openapi-docs-nestjs.md: "2026-12-05T18:15:38-03:00"
   docs/phases/phase-01-configuracao-base/context.md: "2026-12-05T18:15:38-03:00"
   docs/phases/phase-02-auth/context.md: "2026-12-05T18:15:38-03:00"
@@ -96,7 +96,7 @@ _Source files:_
 ### videos/TD-03
 
 **Recommendation:** This phase couples the queue to a long-running CPU-bound worker, where BullMQ's maturity (stalls, backoff, schedulers, explicit worker lifecycle) is worth one container. Option B is attractive for its zero-new-infra property and should be revisited if Redis becomes undesirable, but a new backend generation is not the place to start the project's first asynchronous pipeline. Option C is viable but loses the Nest integration that the rest of the codebase is built around.
-**Libraries:** `bullmq@^6.7.12`, `@nestjs/bullmq@^12.0.2`, `ioredis@^6.1.1`
+**Libraries:** `bullmq@^6.7.12`, `@nestjs/bullmq@^12.0.2`, `ioredis@^5.11.1`
 
 ### videos/TD-04
 
