@@ -25,27 +25,30 @@ export function createTestDataSource(
   });
 }
 
-async function deleteIfTableExists(
+async function tableExists(
   dataSource: DataSource,
   table: string,
-): Promise<void> {
+): Promise<boolean> {
   const [{ exists }] = (await dataSource.query<{ exists: boolean }[]>(
     `SELECT to_regclass($1) IS NOT NULL AS exists`,
     [`public."${table}"`],
   )) as [{ exists: boolean }];
-  if (exists) {
-    await dataSource.query(`DELETE FROM "${table}"`);
-  }
+  return exists;
 }
 
 export async function cleanAllTables(dataSource: DataSource): Promise<void> {
-  // Phase 03 tables reference channels, so they must be cleared first.
-  // deleteIfTableExists keeps the helper usable from suites that only have
-  // the Phase 02 schema (no videos/video_uploads tables yet).
-  await deleteIfTableExists(dataSource, 'video_uploads');
-  await deleteIfTableExists(dataSource, 'videos');
-  await dataSource.query('DELETE FROM "refresh_tokens"');
-  await dataSource.query('DELETE FROM "verification_tokens"');
-  await dataSource.query('DELETE FROM "channels"');
-  await dataSource.query('DELETE FROM "users"');
+  // One TRUNCATE ... CASCADE replaces the per-table deletes: it follows the FK
+  // graph (videos/video_uploads/refresh_tokens/verification_tokens all depend
+  // on users/channels), so the order between phases never matters, and it is a
+  // single statement fast enough for beforeEach.
+  const roots = ['users', 'channels'];
+  const present: string[] = [];
+  for (const table of roots) {
+    if (await tableExists(dataSource, table)) present.push(`"${table}"`);
+  }
+  if (present.length > 0) {
+    await dataSource.query(
+      `TRUNCATE ${present.join(', ')} RESTART IDENTITY CASCADE`,
+    );
+  }
 }

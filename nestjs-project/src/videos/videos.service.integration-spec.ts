@@ -4,7 +4,10 @@ import { DataSource } from 'typeorm';
 import type { JwtPayload } from '../auth/auth.types';
 import { Channel } from '../channels/entities/channel.entity';
 import storageConfig from '../config/storage.config';
-import { createTestDataSource } from '../test/create-test-data-source';
+import {
+  createTestDataSource,
+  cleanAllTables,
+} from '../test/create-test-data-source';
 import { User } from '../users/entities/user.entity';
 import { StorageModule } from '../storage/storage.module';
 import { StorageService } from '../storage/storage.service';
@@ -54,10 +57,7 @@ describe('VideosService (integration)', () => {
 
   beforeEach(async () => {
     queue.add.mockReset();
-    await dataSource.query('DELETE FROM "video_uploads"');
-    await dataSource.query('DELETE FROM "videos"');
-    await dataSource.query('DELETE FROM "channels"');
-    await dataSource.query('DELETE FROM "users"');
+    await cleanAllTables(dataSource);
 
     const userRepo = dataSource.getRepository(User);
     const channelRepo = dataSource.getRepository(Channel);
