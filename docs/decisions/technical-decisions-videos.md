@@ -313,6 +313,42 @@ The BFF (or API) returns a short-lived signed URL; the browser sets it as `<vide
 
 ---
 
+## TD-09: Processing-Result Persistence Model
+
+**Scope:** Backend
+
+**Capability:** Transversal — covers: "Processamento automático do vídeo após upload (extração de duração e metadados)", "Geração automática de thumbnail a partir de um frame do vídeo"
+
+**Context:** TD-05 decides *how* the worker extracts media data (`ffprobe`/`ffmpeg` via `spawn`) but not *what it writes back*. The worker's output is consumed beyond this phase: Phase 04's management dashboard lists each video's thumbnail and duration, Phase 05's player needs the aspect ratio to lay out the element, and both read the `videos` row rather than the stored file. `ffprobe` returns dozens of fields; persisting all of them naively pushes the selection problem onto every reader. The decision therefore fixes the **shape of the contract** between the worker and all later phases: which fields are first-class columns, how the thumbnail is referenced, and how a failed run is recorded.
+
+**Options:**
+
+### Option A: Typed columns for the contract fields + `jsonb` for the remainder
+`videos` gains `duration_seconds` (numeric), `width`/`height` (int), `thumbnail_key` (varchar, nullable) and `processing_error` (text, nullable); a `metadata jsonb` column holds the rest of the `ffprobe` payload.
+
+- **Pros:** The fields Phase 04/05 actually query are typed, indexed and constrained — `duration` can be `NOT NULL` whenever `status = 'ready'`. The dashboard and player read plain columns, no JSON traversal. `thumbnail_key` as a column is the only shape that can also hold a *custom* thumbnail (Phase 04 replaces the generated frame), because a key convention cannot express "this one is user-supplied". The `jsonb` tail keeps codec/bitrate/fps available without a migration per field.
+- **Cons:** Two places to look (columns vs `jsonb`) — the line "what graduates to a column" has to be respected. Extra columns on the editorial entity (mitigated: they are all nullable until processing completes).
+
+### Option B: Everything in a single `metadata jsonb`
+One column holds the complete `ffprobe` output; status stays a separate column.
+
+- **Pros:** Zero schema churn as `ffprobe` output evolves; nothing is lost.
+- **Cons:** No type safety and no way to enforce "duration exists when ready". Every reader parses JSON and must defend against missing keys. Dashboard listing by duration/thumbnail becomes JSON-path queries. The contract between worker and later phases stays implicit — exactly the gap that produced this TD.
+
+### Option C: Derive everything — no persisted results
+Only `status` is stored; the thumbnail lives at a convention key (`videos/{public_id}/thumbnail.jpg`) and duration/aspect ratio are read from the file on demand.
+
+- **Pros:** Minimal schema; nothing to keep in sync.
+- **Cons:** The Phase 04 dashboard lists hundreds of videos with thumbnail and duration — reading each file on demand is not viable. A convention key cannot represent a custom thumbnail. Aspect ratio read per request would make the player depend on the worker's binary at serve time. Disqualified against the explicit Phase 04/05 reads.
+
+**Recommendation: Option A (typed columns + `jsonb` remainder)** — it makes the cross-phase reads explicit and cheap while keeping the long tail of `ffprobe` output without schema churn. `thumbnail_key` must be a column rather than a convention because Phase 04 replaces generated thumbnails with custom ones, which a derived key cannot express. Failure state is recorded as `processing_error` on the same row so the owner (Phase 04) and any retry path see why a run failed without joining the queue.
+
+**Decision:** A (Typed columns `duration_seconds`/`width`/`height`/`thumbnail_key`/`processing_error` + `metadata jsonb` remainder)
+
+**Libraries:** — (columns on the existing `videos` entity; no new dependency)
+
+---
+
 ## Deferred Decisions
 
 Decisions researched for this phase but **not in its scope**. They are recorded so the research is not lost, and are excluded from the Decisions Index / capability coverage because the phase is backend-only.
@@ -363,6 +399,7 @@ Read the file in slices, `PUT` each part to its signed URL, track ETags, complet
 | TD-06 | Backend | Video draft pre-registration and upload-session lifecycle | A (Draft `videos` row + separate `video_uploads` table) | A (Draft videos row + separate video_uploads table) |
 | TD-07 | Cross-layer | Unique video identifier / URL strategy | B (Dedicated short public id, unique column) | B (Dedicated short public id, unique column) |
 | TD-08 | Cross-layer | Media delivery for streaming and download | A (Presigned GET URLs, browser → storage direct) | A (Presigned GET URLs, browser → storage direct) |
+| TD-09 | Backend | Processing-result persistence model | A (Typed columns + jsonb remainder) | A (Typed columns `duration_seconds`/`width`/`height`/`thumbnail_key`/`processing_error` + `metadata jsonb`) |
 
 _Deferred (not part of this phase's Decisions Index):_ DD-01 (was TD-09) — Browser upload client — deferred with `next-frontend/` video UI.
 
