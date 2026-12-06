@@ -61,6 +61,9 @@ A resumable-upload server mounted in the API (Express 5: `all('/*splat')`, not `
 
 **Libraries:** `@aws-sdk/client-s3@^3.1185.0`, `@aws-sdk/s3-request-presigner@^3.1185.0`
 
+**Revisions:**
+- 2026-12-06 — `Scope` remains Cross-layer, but the Cross-layer status refers to the FE↔BE *contract* (session creation, part signing, completion endpoints) only; the browser consumer is deferred to `DD-01` and is out of scope for this phase. The size-cap enforcement is validated in this phase by an API-contract E2E against the real MinIO container: multipart create → presign → part upload → complete → `HeadObject` verify, driven from a declared 10 GiB manifest, asserting the declared-size (>10 GiB) and part-count (>10,000) rejections. Rationale: clarifies the deferred-consumer boundary (IC-1) and gives the "sem impacto na performance" capability a checkable acceptance form now that the browser demonstration is deferred (AMB-1).
+
 ---
 
 ## TD-02: Object Storage Engine and Client SDK
@@ -310,6 +313,9 @@ The BFF (or API) returns a short-lived signed URL; the browser sets it as `<vide
 **Decision:** A (Presigned GET URLs issued by the BFF, browser → storage direct)
 
 **Libraries:** `@aws-sdk/client-s3@^3.1185.0`, `@aws-sdk/s3-request-presigner@^3.1185.0`
+
+**Revisions:**
+- 2026-12-06 — With `next-frontend/` out of scope, the API (not a BFF) issues the URL, and the observable contract is a **JSON endpoint returning the signed URL**: `GET /videos/{publicId}/stream` and `GET /videos/{publicId}/download` respond `{ url, expires_at }` (snake_case, matching every other field in this API), typed in OpenAPI. Download is distinguished by a signed `response-content-disposition=attachment` on the returned URL rather than by a separate redirect endpoint. No 302 redirect endpoint is exposed in this phase. Both endpoints are owner-only in Phase 03; anonymous playback and the public/unlisted model arrive with Phase 04/05. Rationale: gives streaming/download a decomposable shape for a backend-only slice (AMB-2) while keeping the bytes off the API.
 
 ---
 

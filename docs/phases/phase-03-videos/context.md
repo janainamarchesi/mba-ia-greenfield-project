@@ -3,7 +3,7 @@ kind: phase
 name: phase-03-videos
 sources_mtime:
   docs/project-plan.md: "2026-12-05T18:15:38-03:00"
-  docs/decisions/technical-decisions-videos.md: "2026-12-05T21:20:23-03:00"
+  docs/decisions/technical-decisions-videos.md: "2026-12-06T07:49:50-03:00"
   docs/decisions/technical-decisions-openapi-docs-nestjs.md: "2026-12-05T18:15:38-03:00"
   docs/phases/phase-01-configuracao-base/context.md: "2026-12-05T18:15:38-03:00"
   docs/phases/phase-02-auth/context.md: "2026-12-05T18:15:38-03:00"
@@ -57,6 +57,7 @@ sources_mtime:
 | videos/TD-06 | phase | Backend | Video Draft Pre-Registration and Upload-Session Lifecycle | decided | A (Draft videos row + separate video_uploads multipart-session table) | — (TypeORM entities/migration only) |
 | videos/TD-07 | phase | Cross-layer | Unique Video Identifier / URL Strategy | decided | B (Dedicated short public id in a unique column, ~11 chars base62) | — (crypto.randomBytes + existing base62 util) |
 | videos/TD-08 | phase | Cross-layer | Media Delivery for Streaming and Download | decided | A (Presigned GET URLs issued by the BFF, browser → storage direct) | @aws-sdk/client-s3, @aws-sdk/s3-request-presigner |
+| videos/TD-09 | phase | Backend | Processing-Result Persistence Model | decided | A (Typed columns duration_seconds/width/height/thumbnail_key/processing_error + metadata jsonb remainder) | — (columns on existing videos entity; no new dependency) |
 
 _Deferred, not a phase decision:_ `videos/DD-01` (Browser Upload Client) lives in the decisions doc's `## Deferred Decisions` section. Its scope is the frontend, which this phase does not deliver, so it is excluded from the index — see `## Non-UI / Deferred Capabilities`.
 
@@ -72,8 +73,8 @@ _Source files:_
 | Serviço de processamento em segundo plano (filas) | videos/TD-03, videos/TD-04, videos/TD-06 |
 | Upload de vídeos com suporte a arquivos de até 10GB sem impacto na performance | videos/TD-01 |
 | Pré-cadastro automático do vídeo como rascunho ao iniciar o upload | videos/TD-06 |
-| Processamento automático do vídeo após upload (extração de duração e metadados) | videos/TD-04, videos/TD-05 |
-| Geração automática de thumbnail a partir de um frame do vídeo | videos/TD-05 |
+| Processamento automático do vídeo após upload (extração de duração e metadados) | videos/TD-04, videos/TD-05, videos/TD-09 |
+| Geração automática de thumbnail a partir de um frame do vídeo | videos/TD-05, videos/TD-09 |
 | URL única por vídeo, sem conflito com outros vídeos | videos/TD-07 |
 | Reprodução via streaming (sem necessidade de download completo) | videos/TD-08 |
 | Download do vídeo pelo usuário | videos/TD-08 |
@@ -84,6 +85,8 @@ _Source files:_
 
 **Recommendation:** It is the only option that satisfies "10 GB without impacting performance" structurally: bytes never traverse the API, and per-part retry delivers the resume behavior the project plan demands. The size-cap gap is closed at the API layer (declared size ≤ 10 GiB on session creation, part-count/part-size bounds, `HeadObject` verification before `CompleteMultipartUpload`). Option B's hard cap and resumability are real, but paying for them by proxying every byte through the API is the wrong trade in this architecture. Option C is dominated.
 **Libraries:** `@aws-sdk/client-s3@^3.1185.0`, `@aws-sdk/s3-request-presigner@^3.1185.0`
+**Revisions:**
+- 2026-12-06 — `Scope` remains Cross-layer, but the Cross-layer status refers to the FE↔BE *contract* (session creation, part signing, completion endpoints) only; the browser consumer is deferred to `DD-01` and is out of scope for this phase. The size-cap enforcement is validated in this phase by an API-contract E2E against the real MinIO container: multipart create → presign → part upload → complete → `HeadObject` verify, driven from a declared 10 GiB manifest, asserting the declared-size (>10 GiB) and part-count (>10,000) rejections. Rationale: clarifies the deferred-consumer boundary (IC-1) and gives the "sem impacto na performance" capability a checkable acceptance form now that the browser demonstration is deferred (AMB-1).
 
 ### videos/TD-02
 
@@ -119,6 +122,13 @@ _Source files:_
 
 **Recommendation:** It is the only option that keeps 10 GB-scale media off the API while remaining compatible with `<video>` playback and streaming semantics. The strict-BFF rule is explicitly honored: the BFF issues the URL; the browser only receives an opaque, time-limited capability. Option B is the fallback if a hard "API is the only origin" constraint ever appears, at a large bandwidth cost. Option C is rejected.
 **Libraries:** `@aws-sdk/client-s3@^3.1185.0`, `@aws-sdk/s3-request-presigner@^3.1185.0`
+**Revisions:**
+- 2026-12-06 — With `next-frontend/` out of scope, the API (not a BFF) issues the URL, and the observable contract is a **JSON endpoint returning the signed URL**: `GET /videos/{publicId}/stream` and `GET /videos/{publicId}/download` respond `{ url, expiresAt }`, typed in OpenAPI. Download is distinguished by a signed `response-content-disposition=attachment` on the returned URL rather than by a separate redirect endpoint. No 302 redirect endpoint is exposed in this phase. Rationale: gives streaming/download a decomposable shape for a backend-only slice (AMB-2) while keeping the bytes off the API.
+
+### videos/TD-09
+
+**Recommendation:** It makes the cross-phase reads explicit and cheap while keeping the long tail of `ffprobe` output without schema churn. `thumbnail_key` must be a column rather than a convention because Phase 04 replaces generated thumbnails with custom ones, which a derived key cannot express. Failure state is recorded as `processing_error` on the same row so the owner (Phase 04) and any retry path see why a run failed without joining the queue.
+**Libraries:** — (columns on the existing `videos` entity; no new dependency)
 
 ## Inherited Decisions Detail
 
