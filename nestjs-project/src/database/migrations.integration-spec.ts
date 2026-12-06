@@ -14,6 +14,11 @@ const MANAGED_TABLES = [
   'verification_tokens',
 ];
 
+// Phase 03 tables reference channels; they must be dropped first so this suite
+// can rebuild the Phase 02 schema from scratch. They are not asserted here
+// because the migrations under test do not create them.
+const DEPENDENT_TABLES = ['video_uploads', 'videos'];
+
 describe('Database migrations (integration)', () => {
   let dataSource: DataSource;
 
@@ -31,18 +36,24 @@ describe('Database migrations (integration)', () => {
 
     await dataSource.initialize();
 
-    await Promise.all([
-      ...MANAGED_TABLES.map((table) =>
-        dataSource.query(`DROP TABLE IF EXISTS "${table}" CASCADE`),
-      ),
-      dataSource.query(`DROP TABLE IF EXISTS "migrations" CASCADE`),
-    ]);
+    // Sequential DDL: concurrent DROP TABLE statements on the same schema
+    // deadlock once enough tables depend on each other (Phase 03 added two).
+    for (const table of [
+      ...DEPENDENT_TABLES,
+      ...MANAGED_TABLES,
+      'migrations',
+    ]) {
+      await dataSource.query(`DROP TABLE IF EXISTS "${table}" CASCADE`);
+    }
 
     // DROP TABLE does not remove enum types — they are independent objects.
     // Without this, a prior `migration:run` leaves the type behind and the
     // second migration's CREATE TYPE fails with "type already exists".
     await dataSource.query(
       `DROP TYPE IF EXISTS "public"."verification_tokens_type_enum" CASCADE`,
+    );
+    await dataSource.query(
+      `DROP TYPE IF EXISTS "public"."videos_status_enum" CASCADE`,
     );
   });
 

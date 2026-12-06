@@ -90,6 +90,7 @@ Entregar a ingestão de vídeos do StreamTube no `nestjs-project/`: armazenament
 4. Implementar `ensureBucket` — `HeadBucket` e `CreateBucket` quando ausente, chamado no `onModuleInit` (não há container `minio-init`; per `videos/TD-02`)
 4. Implementar `signGetUrl` com `response-content-disposition` opcional e `signUploadPart` com TTL alinhado ao `expires_at` da sessão (per `videos/TD-08`)
 5. Criar `src/storage/storage.module.ts` — provider `StorageService`, exports, `isGlobal` não
+6. Prover **dois** clientes S3: `S3_CLIENT` (endpoint interno, usado pela API e pelo worker) e `S3_SIGNER_CLIENT` (endpoint público, usado só para assinar). O SigV4 cobre o host, então uma URL assinada com o endpoint interno não é acessível pelo navegador — é a materialização do split `STORAGE_ENDPOINT` / `STORAGE_PUBLIC_ENDPOINT` do `videos/TD-02`
 
 **Tests:**
 

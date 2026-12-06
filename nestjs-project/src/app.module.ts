@@ -11,6 +11,7 @@ import mailConfig from './config/mail.config';
 import queueConfig from './config/queue.config';
 import storageConfig from './config/storage.config';
 import swaggerConfig from './config/swagger.config';
+import { VideosModule } from './videos/videos.module';
 import { envValidationSchema } from './config/env.validation';
 
 @Module({
@@ -44,6 +45,7 @@ import { envValidationSchema } from './config/env.validation';
       }),
     }),
     AuthModule,
+    VideosModule,
   ],
   controllers: [AppController],
   providers: [AppService],
