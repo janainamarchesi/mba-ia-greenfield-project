@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Param,
@@ -16,10 +17,29 @@ import {
 import type { JwtPayload } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { ApiErrorEnvelope } from '../common/openapi/api-error-envelope.dto';
+import { AbortUploadDto } from './dto/abort-upload.dto';
 import { CompleteUploadDto } from './dto/complete-upload.dto';
 import { CreateUploadDto } from './dto/create-upload.dto';
-import { AbortUploadDto } from './dto/abort-upload.dto';
+import { VideoResponseDto } from './dto/video-response.dto';
+import type { Video } from './entities/video.entity';
 import { VideosService } from './videos.service';
+
+function toResponse(video: Video): VideoResponseDto {
+  return {
+    id: video.id,
+    public_id: video.public_id,
+    channel_id: video.channel_id,
+    title: video.title,
+    description: video.description,
+    status: video.status,
+    duration_seconds: video.duration_seconds,
+    width: video.width,
+    height: video.height,
+    thumbnail_key: video.thumbnail_key,
+    processing_error: video.processing_error,
+    created_at: video.created_at,
+  };
+}
 
 @ApiTags('videos')
 @ApiBearerAuth('access-token')
@@ -179,5 +199,37 @@ export class VideosController {
     @Body() dto: AbortUploadDto,
   ): Promise<void> {
     await this.videosService.abortUpload(user, publicId, dto.upload_id);
+  }
+
+  @Get(':publicId')
+  @ApiOperation({
+    summary: 'Get a video owned by the caller',
+    description:
+      'Returns the video with its processing status and extracted metadata. Owner-only.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Video detail',
+    type: VideoResponseDto,
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Missing or invalid access token',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Video not found',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async findOne(
+    @CurrentUser() user: JwtPayload,
+    @Param('publicId') publicId: string,
+  ): Promise<VideoResponseDto> {
+    const { video } = await this.videosService.findOwnedByPublicId(
+      user,
+      publicId,
+    );
+    return toResponse(video);
   }
 }

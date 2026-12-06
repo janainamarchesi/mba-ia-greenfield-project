@@ -3,6 +3,7 @@ import type { JwtPayload } from '../auth/auth.types';
 import {
   FileTooLargeException,
   InvalidPartPlanException,
+  VideoNotFoundException,
 } from '../common/exceptions/domain.exception';
 import type { StorageService } from '../storage/storage.service';
 import { CreateUploadDto, MAX_DECLARED_SIZE } from './dto/create-upload.dto';
@@ -119,6 +120,53 @@ describe('VideosService', () => {
         baseDto({ declared_size: 1000, part_count: 1 }),
       );
       expect(result.parts).toHaveLength(1);
+    });
+  });
+
+  describe('findOwnedByPublicId', () => {
+    let channelFindOneBy: jest.Mock;
+    let videoFindOneBy: jest.Mock;
+
+    beforeEach(() => {
+      channelFindOneBy = jest.fn().mockResolvedValue({ id: 'channel-1' });
+      videoFindOneBy = jest.fn();
+      service = new VideosService(
+        { findOneBy: videoFindOneBy } as never,
+        { findOneBy: channelFindOneBy } as never,
+        { findOneBy: jest.fn() } as never,
+        dataSource as unknown as DataSource,
+        storage,
+        { add: jest.fn() } as never,
+      );
+    });
+
+    it('should return the video when it belongs to the caller', async () => {
+      const video = { id: 'v1', public_id: 'abc', status: 'ready' };
+      videoFindOneBy.mockResolvedValue(video);
+
+      const result = await service.findOwnedByPublicId(user, 'abc');
+
+      expect(videoFindOneBy).toHaveBeenCalledWith({
+        public_id: 'abc',
+        channel_id: 'channel-1',
+      });
+      expect(result.video).toBe(video);
+    });
+
+    it('should throw VIDEO_NOT_FOUND when the channel is absent', async () => {
+      channelFindOneBy.mockResolvedValue(null);
+
+      await expect(
+        service.findOwnedByPublicId(user, 'abc'),
+      ).rejects.toBeInstanceOf(VideoNotFoundException);
+    });
+
+    it('should throw VIDEO_NOT_FOUND when the video belongs to someone else', async () => {
+      videoFindOneBy.mockResolvedValue(null);
+
+      await expect(
+        service.findOwnedByPublicId(user, 'abc'),
+      ).rejects.toBeInstanceOf(VideoNotFoundException);
     });
   });
 
