@@ -25,7 +25,7 @@ Entregar a ingestão de vídeos do StreamTube no `nestjs-project/`: armazenament
 
 **Technical actions:**
 
-1. Adicionar o serviço `minio` ao `nestjs-project/compose.yaml` — porta de API publicada e console; bucket criado na inicialização (per `videos/TD-02`)
+1. Adicionar o serviço `minio` ao `nestjs-project/compose.yaml` — porta de API publicada, console e healthcheck HTTP em `/minio/health/live` (per `videos/TD-02`). Imagem: `alpine/minio:latest-release`, porque a imagem oficial `minio/minio` foi removida do Docker Hub e o `quay.io/minio` exige autenticação nesta rede — o engine continua sendo MinIO; só a origem da imagem mudou
 2. Adicionar o serviço `redis` ao `compose.yaml` — com healthcheck, adicionado ao `depends_on` de `nestjs-api` (per `videos/TD-03`)
 3. Adicionar o serviço `videos-worker` ao `compose.yaml` — mesma imagem, `command: tail -f /dev/null` nesta etapa (o entrypoint `node dist/worker.js` só existe a partir do SI-03.7, que troca o `command`), `depends_on: db, redis, minio` (per `videos/TD-04`)
 4. Instalar `ffmpeg` no `Dockerfile.dev` (`apt-get install -y ffmpeg`, junto de `procps curl`) — o pacote traz `ffmpeg` e `ffprobe` do mesmo release, que é a decisão do `videos/TD-05`. A imagem é compartilhada por `nestjs-api` e `videos-worker` (per `videos/TD-04`), então o binário fica disponível nos dois containers
@@ -39,7 +39,8 @@ Entregar a ingestão de vídeos do StreamTube no `nestjs-project/`: armazenament
 **Acceptance criteria:**
 
 - `docker compose up -d` sobe `minio`, `redis` e `videos-worker` com status `running` — o worker ainda usa `tail -f /dev/null` nesta etapa; o entrypoint real entra no SI-03.7
-- O bucket configurado existe após a inicialização do `minio`
+- O `minio` fica `healthy` (healthcheck HTTP em `/minio/health/live`)
+- O bucket configurado é criado pela API no bootstrap (`StorageService.ensureBucket`, SI-03.3) — não há container `minio-init`
 - Iniciar a aplicação sem `STORAGE_ACCESS_KEY` ou sem `REDIS_HOST` falha na validação Joi do bootstrap
 - `docker compose exec videos-worker ffmpeg -version` e `ffprobe -version` retornam código 0
 
@@ -86,6 +87,7 @@ Entregar a ingestão de vídeos do StreamTube no `nestjs-project/`: armazenament
 1. Criar `src/storage/storage.service.ts` — cliente `S3Client` com `endpoint`, `forcePathStyle` e credenciais do namespace `storage` (per `videos/TD-02`)
 2. Implementar `createMultipartUpload`, `signUploadPart`, `completeMultipartUpload` e `abortMultipartUpload` (per `videos/TD-01`)
 3. Implementar `headObject` (verificação de tamanho), `getObjectStream` com `Range`, e `putObjectFromStream` (worker) (per `videos/TD-02`)
+4. Implementar `ensureBucket` — `HeadBucket` e `CreateBucket` quando ausente, chamado no `onModuleInit` (não há container `minio-init`; per `videos/TD-02`)
 4. Implementar `signGetUrl` com `response-content-disposition` opcional e `signUploadPart` com TTL alinhado ao `expires_at` da sessão (per `videos/TD-08`)
 5. Criar `src/storage/storage.module.ts` — provider `StorageService`, exports, `isGlobal` não
 
