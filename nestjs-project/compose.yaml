@@ -21,9 +21,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.dev
-    # Placeholder until SI-03.7 creates src/worker.ts and builds dist/worker.js.
-    # SI-03.7 switches this to: node dist/worker.js
-    command: tail -f /dev/null
+    command: npm run start:worker
     volumes:
       - .:/home/node/app
     depends_on:
