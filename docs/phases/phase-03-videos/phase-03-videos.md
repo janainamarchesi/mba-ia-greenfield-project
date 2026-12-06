@@ -19,7 +19,301 @@ Entregar a ingestão de vídeos do StreamTube no `nestjs-project/`: armazenament
 
 ## Step Implementations
 
-<!-- SIs will be written in Phase B -->
+### SI-03.1 — Infra: storage, queue e worker no Docker Compose
+
+**Description:** Adicionar os serviços de infraestrutura que o restante da fase depende — armazenamento de objetos, broker de filas e o serviço de worker — e registrar os namespaces de configuração que eles expõem.
+
+**Technical actions:**
+
+1. Adicionar o serviço `minio` ao `nestjs-project/compose.yaml` — porta de API publicada e console; bucket criado na inicialização (per `videos/TD-02`)
+2. Adicionar o serviço `redis` ao `compose.yaml` — com healthcheck, adicionado ao `depends_on` de `nestjs-api` (per `videos/TD-03`)
+3. Adicionar o serviço `videos-worker` ao `compose.yaml` — mesma imagem, com `command` apontando para o entrypoint de worker (`node dist/worker.js`) e `depends_on: db, redis, minio` (per `videos/TD-04`)
+4. Instalar `ffmpeg` no `Dockerfile.dev` (`apt-get install -y ffmpeg`, junto de `procps curl`) — o pacote traz `ffmpeg` e `ffprobe` do mesmo release, que é a decisão do `videos/TD-05`. A imagem é compartilhada por `nestjs-api` e `videos-worker` (per `videos/TD-04`), então o binário fica disponível nos dois containers
+5. Criar `src/config/storage.config.ts` e `src/config/queue.config.ts` — `registerAs('storage', ...)` e `registerAs('queue', ...)` (per `phase-01-configuracao-base/TD-03`); registrar ambos em `AppModule`
+6. Estender `src/config/env.validation.ts` (Joi) e `.env.example` com as chaves de storage e queue (per `phase-01-configuracao-base/TD-02`)
+
+**Tests:** _(empty — Infra)_
+
+**Dependencies:** none
+
+**Acceptance criteria:**
+
+- `docker compose up -d` sobe `minio`, `redis` e `videos-worker` com status `running`
+- O bucket configurado existe após a inicialização do `minio`
+- Iniciar a aplicação sem `STORAGE_ACCESS_KEY` ou sem `REDIS_HOST` falha na validação Joi do bootstrap
+- `videos-worker` não expõe porta HTTP
+- `docker compose exec videos-worker ffmpeg -version` e `ffprobe -version` retornam código 0
+
+---
+
+### SI-03.2 — Entidades `Video` e `VideoUpload` e migration
+
+**Description:** Criar as duas entidades da fase e a migration que as materializa, incluindo o gerador do `public_id` curto.
+
+**Technical actions:**
+
+1. Criar `src/videos/entities/video.entity.ts` — colunas conforme o Data Model, `status` enum `('draft','processing','ready','failed')`, `metadata` jsonb (per `videos/TD-06`, `videos/TD-09`)
+2. Criar `src/videos/entities/video-upload.entity.ts` — colunas conforme o Data Model, com `expires_at` indexado (per `videos/TD-06`)
+3. Criar `src/videos/public-id.util.ts` — gera 11 caracteres base62 a partir de `crypto.randomBytes`, reutilizando a codificação base62 de `channels/nickname.util.ts` (per `videos/TD-07`)
+4. Gerar e revisar a migration via `npm run migration:generate -- src/database/migrations/CreateVideos`
+5. Criar `src/videos/videos.module.ts` — `TypeOrmModule.forFeature([Video, VideoUpload])`, registrar em `AppModule`
+
+**Tests:**
+
+| Artifact | Layer | Test file |
+|----------|-------|-----------|
+| `Video` | Integration: unique `public_id`, defaults, enum constraint on `status` | `src/videos/entities/video.entity.integration-spec.ts` |
+| `VideoUpload` | Integration: FK, nullable `completed_at`/`aborted_at`, index on `expires_at` | `src/videos/entities/video-upload.entity.integration-spec.ts` |
+| `public-id.util.ts` | Unit: charset/length, uniqueness across N draws | `src/videos/public-id.util.spec.ts` |
+| `VideosModule` | Unit: compilation with `forFeature` wiring | `src/videos/videos.module.spec.ts` |
+
+**Dependencies:** SI-03.1
+
+**Acceptance criteria:**
+
+- `npm run migration:run` cria `videos` e `video_uploads` com as colunas, constraints e índices do Data Model
+- Duas inserções com o mesmo `public_id` falham por violação de unique
+- `status` aceita somente os quatro valores do enum; qualquer outro é rejeitado
+- Um `Video` recém-criado tem `status = 'draft'` e `duration_seconds`/`width`/`height`/`thumbnail_key` nulos
+
+---
+
+### SI-03.3 — `StorageService` (S3/MinIO)
+
+**Description:** Encapsular o cliente S3 e as operações que a API e o worker usam — multipart, presigned URLs e verificação.
+
+**Technical actions:**
+
+1. Criar `src/storage/storage.service.ts` — cliente `S3Client` com `endpoint`, `forcePathStyle` e credenciais do namespace `storage` (per `videos/TD-02`)
+2. Implementar `createMultipartUpload`, `signUploadPart`, `completeMultipartUpload` e `abortMultipartUpload` (per `videos/TD-01`)
+3. Implementar `headObject` (verificação de tamanho), `getObjectStream` com `Range`, e `putObjectFromStream` (worker) (per `videos/TD-02`)
+4. Implementar `signGetUrl` com `response-content-disposition` opcional e `signUploadPart` com TTL alinhado ao `expires_at` da sessão (per `videos/TD-08`)
+5. Criar `src/storage/storage.module.ts` — provider `StorageService`, exports, `isGlobal` não
+
+**Tests:**
+
+| Artifact | Layer | Test file |
+|----------|-------|-----------|
+| `StorageService` | Unit: presign shape/TTL e `HeadObject` mapping (client mockado) | `src/storage/storage.service.spec.ts` |
+| `StorageService` | Integration: multipart create→upload→complete contra MinIO real | `src/storage/storage.service.integration-spec.ts` |
+| `StorageModule` | Unit: compilation | `src/storage/storage.module.spec.ts` |
+
+**Dependencies:** SI-03.1
+
+**Acceptance criteria:**
+
+- Contra o MinIO do Compose, criar → enviar → completar um multipart produz um objeto cujo `HeadObject.ContentLength` iguala a soma dos bytes enviados
+- `signGetUrl` com `response-content-disposition=attachment` produz URL assinada que, quando baixada, responde com esse header
+- `getObjectStream` com `Range: bytes=0-99` retorna exatamente 100 bytes
+- `signUploadPart` respeita o TTL solicitado
+
+---
+
+### SI-03.4 — `VideosService`: criação de upload e `public_id`
+
+**Description:** Implementar o pré-cadastro do vídeo como rascunho e a abertura da sessão multipart, com a validação de limites de tamanho.
+
+**Technical actions:**
+
+1. Criar `src/videos/videos.service.ts` — `createUploadSession(user, dto)`: cria `Video` (`status: 'draft'`, `storage_key = videos/{public_id}/source`) + `VideoUpload` em transação (per `videos/TD-06`)
+2. Gerar `public_id` com retry em violação de unique (máx. 3) (per `videos/TD-07`)
+3. Validar limites: `declared_size ≤ 10 GiB` → `FILE_TOO_LARGE`; plano de partes → `INVALID_PART_PLAN` (per `videos/TD-01`)
+4. Chamar `StorageService.createMultipartUpload` e assinar cada `UploadPart`, devolvendo `parts` (per `videos/TD-01`)
+5. Criar `src/videos/dto/create-upload.dto.ts` — `class-validator` conforme as Validation Rules, com documentação Swagger via plugin
+
+**Tests:**
+
+| Artifact | Layer | Test file |
+|----------|-------|-----------|
+| `VideosService` | Unit: branch logic — tamanho/plano inválidos, retry de `public_id`, transação (repos mockados) | `src/videos/videos.service.spec.ts` |
+| `VideosService` | Integration: persiste `Video` + `VideoUpload`, `storage_key` derivado do `public_id` | `src/videos/videos.service.integration-spec.ts` |
+| `CreateUploadDto` | Unit: validação de limites (via `validate`) | `src/videos/dto/create-upload.dto.spec.ts` |
+
+**Dependencies:** SI-03.2, SI-03.3
+
+**Acceptance criteria:**
+
+- `createUploadSession` persiste `Video` com `status = 'draft'` e `VideoUpload` ligado a ele na mesma transação
+- Um `public_id` já existente é regenerado (retry) sem falhar a operação
+- `declared_size` > 10 GiB levanta `FILE_TOO_LARGE` sem persistir nada
+- `part_count` > 10,000 ou plano inconsistente levanta `INVALID_PART_PLAN` sem persistir nada
+- O `storage_key` retornado é exatamente `videos/{public_id}/source`
+
+---
+
+### SI-03.5 — Controller de upload (create/complete/abort)
+
+**Description:** Expor os três endpoints de sessão de upload documentados em API Contracts, delegando toda a regra ao `VideosService`.
+
+**Technical actions:**
+
+1. Criar `src/videos/videos.controller.ts` — `@Controller('videos')`, `@ApiTags('videos')`, `@ApiBearerAuth('access-token')` em todos os métodos (per `nestjs-controllers.md`)
+2. `POST /videos/uploads` → 201 (per `videos/TD-01`, `videos/TD-06`)
+3. `POST /videos/{publicId}/upload/complete` → 202, chamando `completeUpload` (verifica `HeadObject`, enfileira job) (per `videos/TD-03`)
+4. `POST /videos/{publicId}/upload/abort` → 204 (per `videos/TD-01`)
+5. Documentar cada status previsível com `@ApiResponse` e `ApiErrorEnvelope` (per `openapi-docs-nestjs/TD-01`)
+
+**Tests:**
+
+| Artifact | Layer | Test file |
+|----------|-------|-----------|
+| `VideosController` (upload) | E2E: 201/202/204 + códigos de erro | `test/videos-upload.e2e-spec.ts` |
+
+**Dependencies:** SI-03.4
+
+**Acceptance criteria:**
+
+- `POST /videos/uploads` autenticado com payload válido retorna `201` com `video.public_id`, `upload.upload_id` e `parts[]`
+- `POST /videos/uploads` sem token retorna `401` com `errorCode: "INVALID_TOKEN"`
+- `POST /videos/uploads` com `declared_size` acima de 10 GiB retorna `413` com `errorCode: "FILE_TOO_LARGE"`
+- `POST /videos/{publicId}/upload/complete` com partes válidas retorna `202` e o vídeo passa a `processing`
+- `POST /videos/{publicId}/upload/complete` após `expires_at` retorna `409` com `errorCode: "UPLOAD_EXPIRED"`
+- `POST /videos/{publicId}/upload/abort` retorna `204` e a sessão não pode mais ser completada
+
+---
+
+### SI-03.6 — Fila de processamento e wiring do produtor
+
+**Description:** Registrar a fila `video-processing` no `@nestjs/bullmq` e publicar o job a partir do `VideosService`.
+
+**Technical actions:**
+
+1. Criar `src/queue/queue.module.ts` — `BullModule.forRootAsync` injetando `queueConfig` (per `videos/TD-03`)
+2. `BullModule.registerQueue({ name: 'video-processing' })` e exportar o provider (per `videos/TD-03`)
+3. Em `VideosService.completeUpload`, enfileirar `{ videoId, publicId, objectKey }` com `jobId = videoId`, `attempts: 3`, backoff exponencial (per `videos/TD-03`)
+4. Importar `QueueModule` em `VideosModule`; registrar em `AppModule`
+5. Configurar `ioredis` com `maxRetriesPerRequest: null` para a conexão do worker (per `library-refs.md` § Connection constraint)
+
+**Tests:**
+
+| Artifact | Layer | Test file |
+|----------|-------|-----------|
+| `QueueModule` | Unit: compilation with `forRootAsync` + `registerQueue` | `src/queue/queue.module.spec.ts` |
+| `VideosService` (enqueue) | Integration: `completeUpload` adiciona exatamente um job com `jobId = videoId` | `src/videos/videos.service.integration-spec.ts` |
+
+**Dependencies:** SI-03.4
+
+**Acceptance criteria:**
+
+- Completar um upload adiciona exatamente um job em `video-processing` com `jobId` igual ao id do vídeo
+- Um segundo `complete` para o mesmo vídeo não adiciona job duplicado
+- O job carrega `videoId`, `publicId` e `objectKey`
+- O módulo compila com `forRootAsync` injetando `queueConfig.KEY`
+
+---
+
+### SI-03.7 — Worker: FFmpeg e processamento
+
+**Description:** Implementar o consumidor da fila no serviço dedicado — extração de metadados, thumbnail e persistência do resultado.
+
+**Technical actions:**
+
+1. Criar `src/videos/ffmpeg-runner.service.ts` — executa `spawn` com array de argumentos, `-nostdin`, `-hide_banner -loglevel error`, timeout que mata o processo, concorrência limitada (per `videos/TD-05`)
+2. Implementar `probeMetadata(key)` via `ffprobe -v error -print_format json -show_format -show_streams` (per `videos/TD-05`)
+3. Implementar `generateThumbnail(key)` via `ffmpeg -ss <t> -i <in> -frames:v 1 -vf "thumbnail,scale=320:-2" -q:v 2` (per `videos/TD-05`)
+4. Criar `src/videos/video-processing.processor.ts` — `@Processor('video-processing')` estendendo `WorkerHost`; grava `duration_seconds`/`width`/`height`/`thumbnail_key`/`metadata`, `status = 'ready'`; em falha final grava `processing_error` + `status = 'failed'` (per `videos/TD-09`)
+5. Criar `src/worker.ts` — bootstrap Nest sem listener HTTP, com `app.enableShutdownHooks()`; ajustar `nest-cli.json` se necessário
+
+**Tests:**
+
+| Artifact | Layer | Test file |
+|----------|-------|-----------|
+| `FfmpegRunner` | Unit: monta argv correto, timeout mata o filho, `spawn` stubado | `src/videos/ffmpeg-runner.service.spec.ts` |
+| `VideoProcessingProcessor` | Unit: branches ready/failed, idempotência (serviços mockados) | `src/videos/video-processing.processor.spec.ts` |
+| `VideoProcessingProcessor` | Integration: job real → vídeo `ready` com metadados e thumbnail persistidos | `src/videos/video-processing.processor.integration-spec.ts` |
+
+**Dependencies:** SI-03.6
+
+**Acceptance criteria:**
+
+- Processar um vídeo de teste deixa `status = 'ready'`, `duration_seconds` > 0, `width`/`height` preenchidos e `thumbnail_key` não nulo
+- `metadata` contém o codec e o bitrate reportados pelo `ffprobe`
+- Processar o mesmo `jobId` duas vezes produz o mesmo resultado (idempotente)
+- Uma falha de FFmpeg após 3 tentativas deixa `status = 'failed'` e `processing_error` preenchido
+- `videos-worker` encerra graciosamente com jobs ativos drenando (sem listener HTTP)
+
+---
+
+### SI-03.8 — `GET /videos/{publicId}` (detalhe do dono)
+
+**Description:** Expor a leitura de um vídeo para o dono, devolvendo o estado de processamento e os metadados extraídos.
+
+**Technical actions:**
+
+1. Implementar `findOwnedByPublicId(user, publicId)` no `VideosService` — 404 `VIDEO_NOT_FOUND` quando não existe ou não pertence ao chamador (per `videos/TD-07`)
+2. Adicionar `GET /videos/{publicId}` ao controller, retornando os campos do Data Model conforme API Contracts (per `videos/TD-09`)
+3. Documentar com `@ApiOperation`/`@ApiResponse` incluindo `VIDEO_NOT_FOUND`
+4. Criar `src/videos/dto/video-response.dto.ts` — response DTO com `@ApiProperty` (per `nestjs-dtos.md`)
+
+**Tests:**
+
+| Artifact | Layer | Test file |
+|----------|-------|-----------|
+| `VideosService` (find) | Unit: 404 quando não é dono; retorno do shape | `src/videos/videos.service.spec.ts` |
+| `GET /videos/{publicId}` | E2E: 200 shape completo, 404, 401 | `test/videos.e2e-spec.ts` |
+
+**Dependencies:** SI-03.7
+
+**Acceptance criteria:**
+
+- `GET /videos/{publicId}` do dono retorna `200` com todos os campos do Data Model, inclusive `duration_seconds`/`thumbnail_key`
+- `GET /videos/{publicId}` de um vídeo de outro usuário retorna `404` com `errorCode: "VIDEO_NOT_FOUND"`
+- `GET /videos/{publicId}` sem token retorna `401`
+- Um vídeo `failed` retorna `200` com `processing_error` preenchido
+
+---
+
+### SI-03.9 — `GET /videos/{publicId}/stream` e `/download`
+
+**Description:** Emitir as URLs assinadas de reprodução e download, restritas ao dono nesta fase.
+
+**Technical actions:**
+
+1. Implementar `getStreamUrl(user, publicId)` — 409 `VIDEO_NOT_READY` se `status != 'ready'`; retorna `{ url, expires_at }` com TTL 3600 (per `videos/TD-08`)
+2. Implementar `getDownloadUrl(user, publicId)` — `signGetUrl` com `response-content-disposition=attachment` (per `videos/TD-08`)
+3. Adicionar os dois `GET` ao controller com `@ApiResponse` para 200/404/409 (per `openapi-docs-nestjs/TD-01`)
+4. Reutilizar `findOwnedByPublicId` para a checagem de dono (per `videos/TD-07`)
+5. Rodar `npm run openapi:export` e commitar `nestjs-project/openapi.json` atualizado — o artefato é versionado e é o contrato consumido pelo frontend (per `openapi-docs-nestjs/TD-02`)
+
+**Tests:**
+
+| Artifact | Layer | Test file |
+|----------|-------|-----------|
+| `VideosService` (delivery) | Unit: 409 para não-`ready`; URL e TTL via `StorageService` mockado | `src/videos/videos.service.spec.ts` |
+| Delivery endpoints | E2E: 200 `{ url, expires_at }`, 409, 404, 401 | `test/videos-delivery.e2e-spec.ts` |
+
+**Dependencies:** SI-03.8
+
+**Acceptance criteria:**
+
+- `GET /videos/{publicId}/stream` de um vídeo `ready` retorna `200` com `url` e `expires_at`
+- A URL de `/stream` busca com `Range` e responde `206` contra o MinIO
+- `GET /videos/{publicId}/download` retorna URL cujo download responde `Content-Disposition: attachment`
+- `stream`/`download` de um vídeo que não está `ready` retornam `409` com `errorCode: "VIDEO_NOT_READY"`
+- `stream`/`download` de vídeo de outro usuário retornam `404`
+
+---
+
+### SI-03.10 — Atualizar `CLAUDE.md` com o estado real do código
+
+**Description:** Refletir no `CLAUDE.md` da raiz e no `nestjs-project/CLAUDE.md` o que passou a existir nesta fase, sem citar arquivo ou comportamento inexistente.
+
+**Technical actions:**
+
+1. Atualizar o `CLAUDE.md` da raiz: substituir `Message Queue (TBD)` pela tecnologia decidida em `videos/TD-03`; mover `Video Worker` e `Object Storage` de "planejado" para componentes ativos; citar `videos/`, `storage/` e `queue/` na estrutura do repositório
+2. Atualizar o `nestjs-project/CLAUDE.md`: adicionar a lista de serviços do Compose (`minio`, `redis`, `videos-worker`), as variáveis de ambiente dos namespaces `storage` e `queue`, e os comandos de operação do worker
+3. Documentar apenas o que existe: nenhum endpoint, arquivo ou comportamento previsto pode ser citado como se já estivesse implementado
+
+**Tests:** _(empty — documentation)_
+
+**Dependencies:** SI-03.9
+
+**Acceptance criteria:**
+
+- Nenhum caminho, endpoint ou serviço citado no `CLAUDE.md` está ausente do código
+- Todos os serviços do `compose.yaml` estão listados no `nestjs-project/CLAUDE.md`
+- O `CLAUDE.md` da raiz não contém mais "TBD" para a fila nem "planejado" para storage e worker
+- Variáveis de ambiente dos namespaces `storage` e `queue` aparecem documentadas
 
 ---
 
@@ -248,14 +542,39 @@ Error response format: `{ statusCode, error, message }` (inherited from `phase-0
 
 ---
 
-<!-- phase-a-complete -->
-
 ## Dependency Map
 
-<!-- Dep Map will be written in Phase B -->
+SI-03.1 (root) — infra: MinIO, Redis, worker service, config namespaces
+├── SI-03.2 — entidades Video/VideoUpload + migration + public_id util
+├── SI-03.3 — StorageService (S3/MinIO)
+│   └── SI-03.4 — VideosService: criação de upload (depende de SI-03.2 + SI-03.3)
+│       ├── SI-03.5 — controller de upload (create/complete/abort)
+│       │   └── SI-03.6 — fila video-processing + wiring do produtor
+│       │       └── SI-03.7 — worker: FFmpeg e processamento
+│       │           └── SI-03.8 — GET /videos/{publicId}
+│       │               └── SI-03.9 — GET /videos/{publicId}/stream e /download
+│       │                   └── SI-03.10 — CLAUDE.md (estado real do código)
 
 ---
 
 ## Deliverables
 
-<!-- Deliverables will be written in Phase B -->
+- [ ] SI-03.1 — Infra: storage, queue e worker no Docker Compose
+- [ ] SI-03.2 — Entidades `Video` e `VideoUpload` e migration
+- [ ] SI-03.3 — `StorageService` (S3/MinIO)
+- [ ] SI-03.4 — `VideosService`: criação de upload e `public_id`
+- [ ] SI-03.5 — Controller de upload (create/complete/abort)
+- [ ] SI-03.6 — Fila de processamento e wiring do produtor
+- [ ] SI-03.7 — Worker: FFmpeg e processamento
+- [ ] SI-03.8 — `GET /videos/{publicId}` (detalhe do dono)
+- [ ] SI-03.9 — `GET /videos/{publicId}/stream` e `/download`
+- [ ] SI-03.10 — Atualizar `CLAUDE.md` com o estado real do código
+
+**Full test suites:**
+
+- [ ] Unit + integration tests pass (`docker compose exec nestjs-api npm test -- --runInBand`)
+- [ ] E2E tests pass (`docker compose exec nestjs-api npm run test:e2e`)
+- [ ] Type/compilation checks pass (`docker compose exec nestjs-api npx tsc --noEmit`)
+- [ ] Lint passes (`docker compose exec nestjs-api npm run lint`)
+- [ ] Project builds successfully (`docker compose exec nestjs-api npm run build`)
+
