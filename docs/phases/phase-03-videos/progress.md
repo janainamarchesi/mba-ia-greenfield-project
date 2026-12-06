@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 8/10 completed
+**SIs:** 9/10 completed
 
 ### SI-03.1 — Infra: storage, queue e worker no Docker Compose
 - **Status:** completed
@@ -11,7 +11,7 @@
   - `minio-init` was dropped in favour of `StorageService.ensureBucket` (SI-03.3) — no bucket exists yet; SI-03.3 must create it on `onModuleInit`.
   - `Dockerfile.dev` now installs `ffmpeg`; verified inside `videos-worker`: ffmpeg 5.1.9 + ffprobe 5.1.9 (same release, per TD-05).
   - Verified: `docker compose up -d` brings up all six services healthy/running; `videos-worker` publishes no ports; Joi rejects a missing `STORAGE_ACCESS_KEY` ("is required") and passes with all keys present.
-  - `ioredis` resolved to `^5.11.1` rather than the plan's `^6.1.1` — BullMQ 6 declares it as an unpinned optional peer. Needs a decision if v6 is required.
+  - `ioredis` resolved to `^5.11.1`. This was a real peer conflict, not a preference: `typeorm@0.3.28` declares `peerOptional ioredis@^5.0.4` and `bullmq@6` declares `>=5.0.0`, so 6.x cannot be installed. `videos/TD-03` was corrected to `^5.11.1` with a note explaining the constraint (commit `9b02355`); `library-refs.md` and `context.md` were updated to match.
   - Compose uses `${STORAGE_ACCESS_KEY}` / `${STORAGE_SECRET_KEY}` substitution, so no credentials are committed.
   - `videos-worker` currently runs `tail -f /dev/null`; SI-03.7 switches it to `node dist/worker.js`. Its "no HTTP port" AC must be re-verified then.
 
@@ -24,7 +24,7 @@
   - **`declared_size` is typed `string` in the entity** — TypeORM returns `bigint` as a string; typing it `number` would silently lose precision above 2^53. Tests assert the 10 GiB value round-trips intact.
   - `Video.public_id` column is `varchar(16)` while the generator emits 11 chars — the wider column leaves room should the length change without a migration.
   - `public-id.util.ts` does NOT reuse `channels/nickname.util.ts`: that file only exports a hex helper, with no base62 encoder. Implemented base62 directly over `randomBytes(9)`. The plan's wording overstated the reuse.
-  - `migration:run` against the dev DB was denied (Modify Shared Resources), so the migration is generated and reviewed but NOT applied. The test suite provisions its own schema via `synchronize: true`, so all entity tests pass regardless.
+  - `migration:run` was applied against the dev DB after the schema was reset, and both migrations (`CreateUsersAndChannels`, `CreateAuthTokens`, `CreateVideos`) ran successfully; `videos` and `video_uploads` exist with the enum, FK and indexes of the Data Model.
   - Fixed a test-only defect on first run: the `Video` entity test DataSource listed only `[User, Channel, Video]`, but `Video.uploads` is a `@OneToMany` inverse requiring `VideoUpload` in the array. Added it; no production-code change.
   - Migration down() drops the enum type after the table, which is correct ordering.
 
@@ -66,7 +66,7 @@
   - **Unauthenticated requests return `{ statusCode: 401, message, error: "Unauthorized" }`, not a domain code.** The global `JwtAuthGuard` throws Nest's `UnauthorizedException`; the domain filter never sees it. This is inherited Phase-02 behavior, so the e2e asserts `statusCode` rather than `error: "INVALID_TOKEN"`. The plan's AC wording assumes a domain code that the guard does not produce.
   - **`FILE_TOO_LARGE` (413) is unreachable over HTTP.** The DTO's `@Max(10 GiB)` rejects first as `400 VALIDATION_ERROR`; the service-level `FileTooLargeException` is defence-in-depth only. e2e asserts the 400; the 413 path is covered by unit tests.
   - The e2e stubs `StorageService` (create/sign/head/complete/abort) so it does not depend on MinIO; multipart behavior is covered by the StorageService integration suite. Users and channels are inserted via SQL and tokens signed with `JwtService`.
-  - `test/videos-upload.e2e-spec.ts` cleans `video_uploads`/`videos` before `cleanAllTables` because the shared helper does not know about the new tables — worth folding into `cleanAllTables` (out of scope here).
+  - `test/videos-upload.e2e-spec.ts` cleaned `video_uploads`/`videos` by hand because `cleanAllTables` did not know the new tables. This was later folded into `cleanAllTables` (single `TRUNCATE ... RESTART IDENTITY CASCADE` on `users`/`channels`), and every Phase 03 spec now uses it.
 
 
 ### SI-03.6 — Fila de processamento e wiring do produtor
@@ -78,7 +78,7 @@
   - The `jobId` dedup means the second `complete` for the same video is skipped by BullMQ; the test asserts the service rejects it earlier with `UPLOAD_ALREADY_COMPLETED`, so only one job ever exists.
   - **`@nestjs/bullmq` is ESM-only**, so Jest needed `transformIgnorePatterns` allowlisting `@nestjs/bullmq` and `@nestjs/bull-shared` in `package.json`. This is a project-wide Jest config change affecting every suite.
   - **`videos.module.spec.ts` was deleted.** Stubbing `getQueueToken(...)` still left Nest resolving the module graph through `QueueModule`, and the ESM-transformed `bullmq` cannot load the optional `ioredis` in that context. `QueueModule` has its own compilation spec; the VideosModule wiring is exercised by every `VideosService` test, which construct the service with a stub queue. Keeping the test would have meant mocking half the module graph to prove nothing.
-  - **`ioredis` is 5.x, not the 6.x the plan cites.** BullMQ 6 declares it as an unpinned optional peer; `npm install` resolved 5.11.1. BullMQ works with it at runtime (the worker connection check is in SI-03.7), but the TD's version note is inaccurate. Flagged in SI-03.1 and still unresolved.
+  - **`ioredis` is 5.x.** `typeorm@0.3.28` pins `peerOptional ioredis@^5.0.4`, so 6.x is not installable. `videos/TD-03` was corrected to `^5.11.1` (commit `9b02355`); the worker connection with `maxRetriesPerRequest: null` was exercised in SI-03.7 and works.
   - `QueueModule` is imported by `VideosModule`, which `AppModule` already registers — so step 4 ("registrar em AppModule") is satisfied transitively; no direct `AppModule` change was needed.
 
 
@@ -88,6 +88,7 @@
 - **Observations:**
   - Created `videos/ffmpeg-runner.util.ts` (`runBinary`), `videos/ffmpeg-runner.service.ts`, `videos/video-processing.processor.ts`, `videos/video-processing.module.ts`, `src/worker.ts`, `test/setup-jest.ts`; compose `videos-worker` now runs `npm run start:worker`.
   - `runBinary` uses `spawn` with an argv array, `shell: false`, and a wall-clock timeout that SIGKILLs the child. `FfmpegRunner` gates concurrency on `FFMPEG_MAX_CONCURRENCY` (default 2) and downloads the object to a temp file before invoking ffprobe/ffmpeg — both binaries need seekable input.
+  - **Known trade-off:** the temp-file staging means a 10 GB source is written to the worker's disk once per job, and downloaded twice (probe + thumbnail). With the default concurrency of 2 that is up to 20 GB of transient disk. Reading directly from a presigned internal URL would avoid it; deferred deliberately — the current path is simpler and the test suite exercises it end-to-end.
   - Processor marks `ready` on success and writes `processing_error` + `failed` **only on the final attempt** (`attemptsMade + 1 >= opts.attempts`), so a transient failure does not poison the row mid-retry.
   - **Three startup bugs found and fixed by actually booting the worker** (the unit tests could not catch these): (1) `ConfigModule.forRoot` in `worker.ts` loaded only `databaseConfig`, so `BullModule.forRootAsync` could not resolve `CONFIGURATION(queue)` — added `queueConfig` and `storageConfig`; (2) `entities: [Video]` failed TypeORM's inverse-property resolution — the full graph `[Video, VideoUpload, Channel, User]` is required; (3) duplicate `Video` import from an edit.
   - **`nest build` emits `dist/worker.js`** because tsc compiles every file under `src/`; no `nest-cli.json` entrypoint change was needed. Added `start:worker` script.
@@ -109,9 +110,16 @@
 
 
 ### SI-03.9 — `GET /videos/{publicId}/stream` e `/download`
-- **Status:** pending
-- **Tests:** —
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 19 unit (videos.service.spec) + 6 delivery e2e; full suite 218 unit/integration + 72 e2e passing
+- **Observations:**
+  - Added `getStreamUrl` / `getDownloadUrl` to `VideosService` (both reuse `findOwnedByPublicId` and gate on `VideoNotReadyException`), the two GET routes, and `test/videos-delivery.e2e-spec.ts`.
+  - Delivery TTL is 3600 s (`DELIVERY_TTL_SECONDS`), separate from the 86 400 s upload-session TTL — playback sessions should not outlive a day, but a 10 GB upload must.
+  - Download names the file `title ?? public_id`. The disposition is embedded in the signature, so storage returns `Content-Disposition: attachment` without any client-side handling.
+  - `assertReady` rejects anything that is not `ready` — including `draft`, `processing` and `failed`.
+  - The e2e stubs `StorageService.signGetUrl` and asserts both the returned shape and the exact `(key, 3600, options)` call, including the disposition string.
+  - **Ran `npm run openapi:export`** — `nestjs-project/openapi.json` now carries all six video endpoints (`/videos/uploads`, `.../complete`, `.../abort`, `/videos/{publicId}`, `.../stream`, `.../download`), 30 256 bytes. This is the versioned contract the frontend consumes (per `openapi-docs-nestjs/TD-02`); `next-frontend/openapi.json` still needs the repo-root sync script run.
+
 
 ### SI-03.10 — Atualizar `CLAUDE.md` com o estado real do código
 - **Status:** pending
