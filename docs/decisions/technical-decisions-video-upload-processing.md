@@ -275,7 +275,9 @@ A `public_id` column with a unique index, generated at draft creation; collision
 
 **Decision:** B (Dedicated short public id in a unique column, ~11 chars base62)
 
-**Libraries:** `nanoid@^6.0.2`
+**Libraries:** — (implemented with `crypto.randomBytes` + the same base62 encode already used by `channels/nickname.util.ts`; no new dependency)
+
+**Note (version check at decision time):** `nanoid@6` was the obvious candidate but is unusable in this backend: it is ESM-only (`"type": "module"`, no CJS entry) and its `engines` field is `^22 || ^24 || >=26`, while `Dockerfile.dev` pins `node:25.6.0-slim` — and Node 25 is not in that range. `nanoid@5` is also ESM-only. The project already generates short random identifiers with `crypto.randomBytes().toString('hex')`; the same module will expose a base62 encoder for the ~11-char `public_id`, keeping the unique-index + retry-on-collision pattern that `ChannelsService` already uses.
 
 ---
 
@@ -374,5 +376,5 @@ _Deferred (not part of this phase's Decisions Index):_ DD-01 (was TD-09) — Bro
 - **Env keys implied:** a `storage` namespace (`STORAGE_ENDPOINT`, `STORAGE_PUBLIC_ENDPOINT`, `STORAGE_REGION`, `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY`, `STORAGE_BUCKET`, `STORAGE_FORCE_PATH_STYLE`) and a `queue` namespace (`REDIS_HOST`, `REDIS_PORT`) — each as a `registerAs()` factory per `phase-01-configuracao-base/TD-03`, plus Joi entries. The exact key names are an SI detail; the *existence* of these two namespaces is a consequence of TD-02/TD-03.
 - **Phase 04 inheritance:** TD-06's lifecycle status on `videos` is the surface Phase 04 extends with draft→published and public/unlisted. TD-07's `public_id` is what Phase 04's edit and Phase 05's player route operate on. Do not collapse these in later phases without superseding the TD.
 - **Upload limits policy (not a TD — an implementation parameter):** 10 GiB declared maximum, per-part size between 5 MiB and 5 GiB, part count ≤ 10,000, signing URL TTL ~15 min for parts and the completion call, abandoned-session expiry (e.g., 24 h) enforced by a scheduled sweep plus a bucket lifecycle backstop where the provider supports it. These are parameters to be fixed in the phase plan, not competing designs.
-- **Out-of-scope observations (note as separate tasks, do not act here):** `nestjs-project/Dockerfile.dev` is `node:25.6.0-slim` while `nestjs-project/CLAUDE.md` states Node 22 — reconcile the base image before adding SDKs with engine constraints. `next-frontend/` currently has `lib/api/types.gen.ts` but no `openapi.json` at its root despite the documented sync pipeline — verify the committed pair before the phase adds endpoints.
+- **Out-of-scope observations (note as separate tasks, do not act here):** `nestjs-project/Dockerfile.dev` is `node:25.6.0-slim` while `nestjs-project/CLAUDE.md` states Node 22 — reconcile the base image before adding SDKs with engine constraints. *(This already constrained TD-07: `nanoid` is ESM-only and excludes Node 25, so the `public_id` is generated with `crypto.randomBytes` instead.)* `next-frontend/` currently has `lib/api/types.gen.ts` but no `openapi.json` at its root despite the documented sync pipeline — verify the committed pair before the phase adds endpoints.
 - **`Renders in:` markers** are intentionally omitted: no TD here is FE-runtime architectural-transversal. TD-01/07/08 render through the normal API contracts of the receiving phase. DD-01 (browser client) is deferred with the frontend video UI.
