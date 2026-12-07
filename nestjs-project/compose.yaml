@@ -12,6 +12,59 @@ services:
         condition: service_healthy
       mailpit:
         condition: service_started
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  videos-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    command: npm run start:worker
+    volumes:
+      - .:/home/node/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  minio:
+    # MinIO server binary packaged by the Alpine org. The official minio/minio
+    # image was removed from Docker Hub and quay.io requires auth on this
+    # network; this image is the same MinIO release (see TD-02 — the engine is
+    # still MinIO, only the image source changed).
+    image: alpine/minio:latest-release
+    # The image runs as uid 100 (minio) but the named volume is root-owned, so
+    # MinIO cannot create /data/.minio.sys ("file access denied"). Dev-only.
+    user: "0:0"
+    command: server /data --console-address ":9001"
+    environment:
+      - MINIO_ROOT_USER=${STORAGE_ACCESS_KEY}
+      - MINIO_ROOT_PASSWORD=${STORAGE_SECRET_KEY}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9000/minio/health/live || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
   db:
     image: postgres:17
@@ -32,5 +85,8 @@ services:
     ports:
       - "1025:1025"
       - "8025:8025"
+
+volumes:
+  minio-data:
 
 
