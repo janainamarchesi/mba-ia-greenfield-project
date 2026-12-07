@@ -5,7 +5,14 @@
       "args": [
         "-y",
         "@modelcontextprotocol/server-postgres",
-        "postgresql://streamtube:streamtube@localhost/streamtube"
+        "postgresql://streamtube:streamtube@localhost:5432/streamtube"
+      ]
+    },
+    "context7": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@upstash/context7-mcp@4.9.4"
       ]
     }
   }

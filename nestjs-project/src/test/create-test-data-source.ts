@@ -5,8 +5,10 @@ interface TestDataSourceOptions {
   migrations?: (new () => MigrationInterface)[];
 }
 
+type EntityClass = new (...args: unknown[]) => unknown;
+
 export function createTestDataSource(
-  entities: (Function | string | EntitySchema<any>)[],
+  entities: (EntityClass | string | EntitySchema)[],
   options: TestDataSourceOptions = {},
 ): DataSource {
   const { synchronize = true, migrations } = options;
@@ -23,9 +25,30 @@ export function createTestDataSource(
   });
 }
 
+async function tableExists(
+  dataSource: DataSource,
+  table: string,
+): Promise<boolean> {
+  const [{ exists }] = (await dataSource.query<{ exists: boolean }[]>(
+    `SELECT to_regclass($1) IS NOT NULL AS exists`,
+    [`public."${table}"`],
+  )) as [{ exists: boolean }];
+  return exists;
+}
+
 export async function cleanAllTables(dataSource: DataSource): Promise<void> {
-  await dataSource.query('DELETE FROM "refresh_tokens"');
-  await dataSource.query('DELETE FROM "verification_tokens"');
-  await dataSource.query('DELETE FROM "channels"');
-  await dataSource.query('DELETE FROM "users"');
+  // One TRUNCATE ... CASCADE replaces the per-table deletes: it follows the FK
+  // graph (videos/video_uploads/refresh_tokens/verification_tokens all depend
+  // on users/channels), so the order between phases never matters, and it is a
+  // single statement fast enough for beforeEach.
+  const roots = ['users', 'channels'];
+  const present: string[] = [];
+  for (const table of roots) {
+    if (await tableExists(dataSource, table)) present.push(`"${table}"`);
+  }
+  if (present.length > 0) {
+    await dataSource.query(
+      `TRUNCATE ${present.join(', ')} RESTART IDENTITY CASCADE`,
+    );
+  }
 }
