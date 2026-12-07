@@ -10,6 +10,7 @@ import {
   UploadExpiredException,
   UploadIncompleteException,
   VideoNotFoundException,
+  VideoNotReadyException,
 } from '../common/exceptions/domain.exception';
 import { InjectQueue } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
@@ -32,6 +33,7 @@ const PG_UNIQUE_VIOLATION = '23505';
 const MAX_PUBLIC_ID_ATTEMPTS = 3;
 const PART_URL_TTL_SECONDS = 86_400;
 const SESSION_TTL_SECONDS = 86_400;
+const DELIVERY_TTL_SECONDS = 3_600;
 
 export interface UploadPartUrlDto {
   part_number: number;
@@ -237,6 +239,53 @@ export class VideosService {
 
     upload.aborted_at = new Date();
     await this.videoUploadRepository.save(upload);
+  }
+
+  /**
+   * Issues a presigned URL for streaming. Owner-only in this phase; anonymous
+   * playback arrives with the public/unlisted visibility model in Phase 04/05.
+   */
+  async getStreamUrl(
+    user: JwtPayload,
+    publicId: string,
+  ): Promise<{ url: string; expires_at: Date }> {
+    const { video } = await this.findOwnedByPublicId(user, publicId);
+    this.assertReady(video);
+
+    const expiresAt = new Date(Date.now() + DELIVERY_TTL_SECONDS * 1000);
+    const url = await this.storage.signGetUrl(
+      video.storage_key,
+      DELIVERY_TTL_SECONDS,
+    );
+    return { url, expires_at: expiresAt };
+  }
+
+  /**
+   * Issues a presigned URL that downloads the file as an attachment. The
+   * disposition is embedded in the signature, so the browser receives
+   * `Content-Disposition: attachment` without any client-side handling.
+   */
+  async getDownloadUrl(
+    user: JwtPayload,
+    publicId: string,
+  ): Promise<{ url: string; expires_at: Date }> {
+    const { video } = await this.findOwnedByPublicId(user, publicId);
+    this.assertReady(video);
+
+    const filename = video.title ?? video.public_id;
+    const expiresAt = new Date(Date.now() + DELIVERY_TTL_SECONDS * 1000);
+    const url = await this.storage.signGetUrl(
+      video.storage_key,
+      DELIVERY_TTL_SECONDS,
+      { disposition: `attachment; filename="${filename}"` },
+    );
+    return { url, expires_at: expiresAt };
+  }
+
+  private assertReady(video: Video): void {
+    if (video.status !== VideoStatus.READY) {
+      throw new VideoNotReadyException();
+    }
   }
 
   /** Resolves an upload session that is still open, or throws. */

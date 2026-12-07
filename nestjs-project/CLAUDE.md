@@ -33,7 +33,11 @@ docker compose exec nestjs-api npm run start:dev
 
 Services:
 - `nestjs-api` — NestJS API, port `3000`
+- `videos-worker` — video processing worker (`src/worker.ts`); a Nest application context with **no HTTP listener and no published ports**
 - `db` — PostgreSQL 17, port `5432`, database `streamtube`, user/password `streamtube`
+- `minio` — S3-compatible object storage, API on `9000`, console on `9001`
+- `redis` — Redis 7, port `6379`, backing the BullMQ queue
+- `mailpit` — SMTP capture on `1025`, web UI on `8025`
 
 All verification and teardown commands run on the **host machine**:
 
@@ -60,8 +64,9 @@ docker compose down
 
 ```bash
 npm run start:dev                        # Dev server with hot-reload
-npm run build                            # Compile to dist/
+npm run build                            # Compile to dist/ (also emits dist/worker.js)
 npm run start:prod                       # Run compiled build
+npm run start:worker                     # Run the video worker (node dist/worker.js)
 
 npm test                                 # Unit tests
 npm run test:watch                       # Unit tests in watch mode
@@ -71,7 +76,23 @@ npm run test:e2e                         # End-to-end tests (always with --runIn
 npx tsc --noEmit                         # Type-check (required before declaring a task done)
 npm run lint                             # ESLint with auto-fix
 npm run format                           # Prettier formatting
+npm run openapi:export                   # Regenerate openapi.json (commit it)
 ```
+
+### Worker operations
+
+The `videos-worker` service consumes the `video-processing` queue. Its image shares `Dockerfile.dev` with `nestjs-api`, so `ffmpeg` and `ffprobe` are available in both.
+
+```bash
+# Follow worker output
+docker compose logs -f videos-worker
+
+# Restart after a rebuild (the worker runs the compiled dist/, it does not hot-reload)
+docker compose exec nestjs-api npm run build
+docker compose restart videos-worker
+```
+
+The worker has no HTTP listener and publishes no ports — verify it by its log line (`video worker started`) and by its Redis connections, not by `curl`.
 
 ### Host-only commands (Docker / connectivity probes)
 
@@ -121,8 +142,40 @@ These settings are required in `package.json` (jest config) and `test/jest-e2e.j
 
 - `setupFiles: ["dotenv/config"]` — without this, `.env` is not loaded inside the Jest process. `DB_HOST`, `JWT_SECRET`, etc. fall back to undefined or to the host's `localhost`, breaking container-to-container DNS.
 - `testRegex: '.*\\.(spec|integration-spec)\\.ts$'` — covers both unit (`*.spec.ts`) and integration (`*.integration-spec.ts`) suffixes.
+- `transformIgnorePatterns: ["node_modules/(?!(@nestjs/bullmq|@nestjs/bull-shared)/)"]` — `@nestjs/bullmq` ships ESM only; without this allowlist Jest fails to parse it.
+- `setupFilesAfterEnv: ["<rootDir>/test/setup-jest.ts"]` — raises the default timeout to 30 s. Suites that touch MinIO, Redis or `ffmpeg` routinely exceed Jest's 5 s default.
 
 Do not add new test-file suffixes; if a new test type is needed, update the regex deliberately.
+
+## Environment Variables — Storage and Queue
+
+Two namespaced `registerAs()` factories were added in Phase 03 (`src/config/storage.config.ts`, `src/config/queue.config.ts`), validated by the Joi schema in `src/config/env.validation.ts`:
+
+```dotenv
+# Storage — one S3 client for API/worker traffic, one for presigned URLs.
+# SigV4 binds the host into the signature, so the two endpoints cannot share.
+STORAGE_ENDPOINT=http://minio:9000            # container-to-container
+STORAGE_PUBLIC_ENDPOINT=http://localhost:9000  # browser-facing, used only for presigning
+STORAGE_REGION=us-east-1
+STORAGE_ACCESS_KEY=<required>
+STORAGE_SECRET_KEY=<required>
+STORAGE_BUCKET=streamtube-videos
+STORAGE_FORCE_PATH_STYLE=true                  # required for MinIO
+
+# Queue — Redis backing BullMQ
+REDIS_HOST=redis
+REDIS_PORT=6379
+```
+
+`STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY` are **required** — the app fails Joi validation at bootstrap without them. Compose reads the same two keys via `${STORAGE_ACCESS_KEY}` / `${STORAGE_SECRET_KEY}` substitution for the MinIO root credentials, so they must live in `.env`.
+
+The storage bucket is created by `StorageService.ensureBucket()` on `onModuleInit`; there is no `minio-init` container.
+
+## Object Storage and Queue Conventions
+
+- Storage and queue **hosts must be Compose service names** (`minio`, `redis`), per the global Docker Networking rule. The single exception is `STORAGE_PUBLIC_ENDPOINT`, which must be the browser-reachable address because presigned URLs are redeemed outside the Docker network.
+- Any code that **workers** run against BullMQ must pass `maxRetriesPerRequest: null` in its ioredis options — a blocking connection otherwise errors out.
+- The `video-processing` job payload is `{ videoId, publicId, objectKey }` with `jobId = videoId`, `attempts: 3`, exponential backoff. The processor must be **idempotent**: at-least-once delivery means a job can run twice.
 
 ## Environment File Conventions
 

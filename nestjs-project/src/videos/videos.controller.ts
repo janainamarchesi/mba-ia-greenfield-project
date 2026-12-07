@@ -232,4 +232,80 @@ export class VideosController {
     );
     return toResponse(video);
   }
+
+  @Get(':publicId/stream')
+  @ApiOperation({
+    summary: 'Get a streaming URL for a video',
+    description:
+      'Returns a short-lived presigned URL the caller can load in a video element. Owner-only in this phase.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Presigned streaming URL',
+    schema: {
+      properties: {
+        url: { type: 'string' },
+        expires_at: { type: 'string', format: 'date-time' },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Missing or invalid access token',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Video not found',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Video is not ready for playback',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  getStreamUrl(
+    @CurrentUser() user: JwtPayload,
+    @Param('publicId') publicId: string,
+  ): Promise<{ url: string; expires_at: Date }> {
+    return this.videosService.getStreamUrl(user, publicId);
+  }
+
+  @Get(':publicId/download')
+  @ApiOperation({
+    summary: 'Get a download URL for a video',
+    description:
+      'Returns a presigned URL that responds with Content-Disposition: attachment. Owner-only in this phase.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Presigned download URL',
+    schema: {
+      properties: {
+        url: { type: 'string' },
+        expires_at: { type: 'string', format: 'date-time' },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Missing or invalid access token',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Video not found',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Video is not ready for download',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  getDownloadUrl(
+    @CurrentUser() user: JwtPayload,
+    @Param('publicId') publicId: string,
+  ): Promise<{ url: string; expires_at: Date }> {
+    return this.videosService.getDownloadUrl(user, publicId);
+  }
 }

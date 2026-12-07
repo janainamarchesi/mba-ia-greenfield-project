@@ -4,6 +4,7 @@ import {
   FileTooLargeException,
   InvalidPartPlanException,
   VideoNotFoundException,
+  VideoNotReadyException,
 } from '../common/exceptions/domain.exception';
 import type { StorageService } from '../storage/storage.service';
 import { CreateUploadDto, MAX_DECLARED_SIZE } from './dto/create-upload.dto';
@@ -167,6 +168,89 @@ describe('VideosService', () => {
       await expect(
         service.findOwnedByPublicId(user, 'abc'),
       ).rejects.toBeInstanceOf(VideoNotFoundException);
+    });
+  });
+
+  describe('delivery URLs', () => {
+    let videoFindOneBy: jest.Mock;
+    let channelFindOneBy: jest.Mock;
+    let signGetUrl: jest.Mock;
+
+    beforeEach(() => {
+      channelFindOneBy = jest.fn().mockResolvedValue({ id: 'channel-1' });
+      videoFindOneBy = jest.fn();
+      signGetUrl = jest.fn().mockResolvedValue('https://signed');
+      service = new VideosService(
+        { findOneBy: videoFindOneBy } as never,
+        { findOneBy: channelFindOneBy } as never,
+        { findOneBy: jest.fn() } as never,
+        dataSource as unknown as DataSource,
+        { signGetUrl } as never,
+        { add: jest.fn() } as never,
+      );
+    });
+
+    const readyVideo = {
+      id: 'v1',
+      public_id: 'abc',
+      storage_key: 'videos/abc/source',
+      status: 'ready',
+      title: 'My Clip',
+    };
+
+    it('should return a signed stream URL with a 3600s TTL', async () => {
+      videoFindOneBy.mockResolvedValue(readyVideo);
+
+      const result = await service.getStreamUrl(user, 'abc');
+
+      expect(signGetUrl).toHaveBeenCalledWith('videos/abc/source', 3600);
+      expect(result.url).toBe('https://signed');
+      expect(result.expires_at.getTime()).toBeGreaterThan(Date.now());
+    });
+
+    it('should embed an attachment disposition for download', async () => {
+      videoFindOneBy.mockResolvedValue(readyVideo);
+
+      await service.getDownloadUrl(user, 'abc');
+
+      expect(signGetUrl).toHaveBeenCalledWith('videos/abc/source', 3600, {
+        disposition: 'attachment; filename="My Clip"',
+      });
+    });
+
+    it('should fall back to the public id when the video has no title', async () => {
+      videoFindOneBy.mockResolvedValue({ ...readyVideo, title: null });
+
+      await service.getDownloadUrl(user, 'abc');
+
+      expect(signGetUrl).toHaveBeenCalledWith('videos/abc/source', 3600, {
+        disposition: 'attachment; filename="abc"',
+      });
+    });
+
+    it('should throw VIDEO_NOT_READY for a draft video', async () => {
+      videoFindOneBy.mockResolvedValue({ ...readyVideo, status: 'draft' });
+
+      await expect(service.getStreamUrl(user, 'abc')).rejects.toBeInstanceOf(
+        VideoNotReadyException,
+      );
+      expect(signGetUrl).not.toHaveBeenCalled();
+    });
+
+    it('should throw VIDEO_NOT_READY for a failed video', async () => {
+      videoFindOneBy.mockResolvedValue({ ...readyVideo, status: 'failed' });
+
+      await expect(service.getDownloadUrl(user, 'abc')).rejects.toBeInstanceOf(
+        VideoNotReadyException,
+      );
+    });
+
+    it('should throw VIDEO_NOT_FOUND when the owner check fails', async () => {
+      videoFindOneBy.mockResolvedValue(null);
+
+      await expect(service.getStreamUrl(user, 'abc')).rejects.toBeInstanceOf(
+        VideoNotFoundException,
+      );
     });
   });
 

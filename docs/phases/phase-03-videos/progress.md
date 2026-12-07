@@ -1,7 +1,16 @@
 # phase-03-videos — Progress
 
-**Status:** in_progress
-**SIs:** 9/10 completed
+**Status:** completed
+**SIs:** 10/10 completed
+
+**Final verification (Definition of Done):**
+
+- `npm test -- --runInBand` — 218/218 passing (36 suites)
+- `npm run test:e2e` — 72/72 passing (6 suites)
+- `npx tsc --noEmit` — exit 0
+- `npm run build` — exit 0 (`dist/main.js` and `dist/worker.js` emitted)
+- `npm run lint` — clean
+- `docker compose ps` — `db`, `mailpit`, `minio`, `redis`, `nestjs-api`, `videos-worker` healthy/running
 
 ### SI-03.1 — Infra: storage, queue e worker no Docker Compose
 - **Status:** completed
@@ -122,6 +131,11 @@
 
 
 ### SI-03.10 — Atualizar `CLAUDE.md` com o estado real do código
-- **Status:** pending
-- **Tests:** —
-- **Observations:** none
+- **Status:** completed
+- **Tests:** no tests (documentation)
+- **Observations:**
+  - Root `CLAUDE.md`: `Message Queue (TBD)` → `Redis 7 via BullMQ`; Video Worker now described as `src/worker.ts` (Nest app context, no HTTP listener); Object Storage named as MinIO locally / any S3-compatible provider in production; repository structure lists `videos/`, `storage/`, `queue/` alongside the existing modules.
+  - `nestjs-project/CLAUDE.md`: service list now covers all six Compose services; added a "Worker operations" block (`start:worker`, follow logs, rebuild-then-restart because the worker runs compiled `dist/`), a "Jest Configuration" note for the `@nestjs/bullmq` ESM allowlist and the 30 s `setupFilesAfterEnv` timeout, an "Environment Variables — Storage and Queue" section, and "Object Storage and Queue Conventions" (Compose-name hosts, the single `STORAGE_PUBLIC_ENDPOINT` exception, `maxRetriesPerRequest: null`, idempotent job payload).
+  - All four acceptance criteria verified mechanically: every cited path exists; all six Compose services are named in the doc (`minio-data` is a volume, not a service); no `TBD` remains for the queue; all eight storage/queue env keys are documented.
+  - Nothing is documented that does not exist — no planned endpoints, no future files.
+
