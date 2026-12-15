@@ -1,5 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { ConfigModule } from '@nestjs/config';
+import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import storageConfig from '../config/storage.config';
 import { S3_CLIENT, S3_SIGNER_CLIENT } from './s3-client.provider';
@@ -88,6 +89,19 @@ describe('StorageService', () => {
     client.send.mockResolvedValue({ ContentLength: 12345 });
 
     await expect(service.headObject('k')).resolves.toBe(12345);
+  });
+
+  it('should delete an object by key', async () => {
+    client.send.mockResolvedValue({});
+
+    await service.deleteObject('videos/abc/source');
+
+    const command = client.send.mock.calls[0][0];
+    expect(command).toBeInstanceOf(DeleteObjectCommand);
+    expect((command as DeleteObjectCommand).input).toEqual({
+      Bucket: storageConfig().bucket,
+      Key: 'videos/abc/source',
+    });
   });
 
   it('should pass the Range header through on getObjectStream', async () => {

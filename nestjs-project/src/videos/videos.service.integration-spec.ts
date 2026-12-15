@@ -1,4 +1,5 @@
-import { ConfigModule } from '@nestjs/config';
+import { randomBytes } from 'crypto';
+import { ConfigModule, type ConfigType } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import type { JwtPayload } from '../auth/auth.types';
@@ -9,12 +10,17 @@ import {
   cleanAllTables,
 } from '../test/create-test-data-source';
 import { User } from '../users/entities/user.entity';
+import {
+  S3_SIGNER_CLIENT,
+  createSignedUrlClient,
+} from '../storage/s3-client.provider';
 import { StorageModule } from '../storage/storage.module';
 import { StorageService } from '../storage/storage.service';
 import {
   FileTooLargeException,
   InvalidPartPlanException,
   UploadAlreadyCompletedException,
+  UploadIncompleteException,
 } from '../common/exceptions/domain.exception';
 import { MAX_DECLARED_SIZE } from './dto/create-upload.dto';
 import { Video } from './entities/video.entity';
@@ -37,9 +43,20 @@ describe('VideosService (integration)', () => {
         ConfigModule.forRoot({ isGlobal: true, load: [storageConfig] }),
         StorageModule,
       ],
-    }).compile();
+    })
+      // Signed URLs target the browser-facing endpoint, which is unreachable
+      // from inside the API container. Bind the signer to the internal
+      // endpoint so the tests exercise real signatures end-to-end.
+      .overrideProvider(S3_SIGNER_CLIENT)
+      .useFactory({
+        inject: [storageConfig.KEY],
+        factory: (cfg: ConfigType<typeof storageConfig>) =>
+          createSignedUrlClient({ ...cfg, publicEndpoint: cfg.endpoint }),
+      })
+      .compile();
 
     storage = moduleRef.get(StorageService);
+    await storage.ensureBucket();
 
     service = new VideosService(
       dataSource.getRepository(Video),
@@ -158,28 +175,39 @@ describe('VideosService (integration)', () => {
   });
 
   describe('completeUpload enqueueing', () => {
-    async function sessionWithParts() {
+    async function sessionWithPart(
+      declaredSize = 1024,
+      uploadedSize = declaredSize,
+    ) {
       const created = await service.createUploadSession(user, {
         filename: 'clip.mp4',
         content_type: 'video/mp4',
-        declared_size: 1024,
+        declared_size: declaredSize,
         part_count: 1,
       });
-      jest.spyOn(storage, 'headObject').mockResolvedValue(1024);
-      jest
-        .spyOn(storage, 'completeMultipartUpload')
-        .mockResolvedValue(undefined);
-      return created;
+
+      const part = created.parts[0];
+      const payload = randomBytes(uploadedSize);
+      const put = await fetch(part.url, { method: 'PUT', body: payload });
+      expect(put.ok).toBe(true);
+      const etag = put.headers.get('etag');
+      expect(etag).toBeTruthy();
+
+      return {
+        created,
+        payloadLength: payload.length,
+        parts: [{ part_number: part.part_number, etag: etag as string }],
+      };
     }
 
     it('should enqueue exactly one job keyed by the video id', async () => {
-      const created = await sessionWithParts();
+      const { created, payloadLength, parts } = await sessionWithPart();
 
       await service.completeUpload(
         user,
         created.video.public_id,
         created.upload.upload_id,
-        [{ part_number: 1, etag: '"etag-1"' }],
+        parts,
       );
 
       expect(queue.add).toHaveBeenCalledTimes(1);
@@ -195,11 +223,25 @@ describe('VideosService (integration)', () => {
         attempts: 3,
         backoff: { type: 'exponential', delay: 1000 },
       });
+
+      const upload = await dataSource
+        .getRepository(VideoUpload)
+        .findOneByOrFail({ video_id: created.video.id });
+      expect(upload.completed_at).toBeInstanceOf(Date);
+      expect(upload.aborted_at).toBeNull();
+
+      const video = await dataSource
+        .getRepository(Video)
+        .findOneByOrFail({ id: created.video.id });
+      expect(video.status).toBe('processing');
+
+      await expect(storage.headObject(created.video.storage_key)).resolves.toBe(
+        payloadLength,
+      );
     });
 
     it('should not enqueue a second job for an already-closed session', async () => {
-      const created = await sessionWithParts();
-      const parts = [{ part_number: 1, etag: '"etag-1"' }];
+      const { created, parts } = await sessionWithPart();
 
       await service.completeUpload(
         user,
@@ -217,6 +259,35 @@ describe('VideosService (integration)', () => {
       ).rejects.toBeInstanceOf(UploadAlreadyCompletedException);
 
       expect(queue.add).toHaveBeenCalledTimes(1);
+    });
+
+    it('should close the session and delete the object when the size differs', async () => {
+      const { created, parts } = await sessionWithPart(1024, 512);
+
+      await expect(
+        service.completeUpload(
+          user,
+          created.video.public_id,
+          created.upload.upload_id,
+          parts,
+        ),
+      ).rejects.toBeInstanceOf(UploadIncompleteException);
+
+      const upload = await dataSource
+        .getRepository(VideoUpload)
+        .findOneByOrFail({ video_id: created.video.id });
+      expect(upload.aborted_at).toBeInstanceOf(Date);
+      expect(upload.completed_at).toBeNull();
+
+      const video = await dataSource
+        .getRepository(Video)
+        .findOneByOrFail({ id: created.video.id });
+      expect(video.status).toBe('draft');
+
+      expect(queue.add).not.toHaveBeenCalled();
+      await expect(
+        storage.headObject(created.video.storage_key),
+      ).rejects.toThrow();
     });
   });
 });

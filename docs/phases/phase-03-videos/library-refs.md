@@ -60,7 +60,7 @@ Limits: part numbers 1–10,000; non-final part ≥ 5 MiB; single `PutObject` �
 
 - A single presigned `PUT`/`UploadPart` URL **cannot** cap body size — no policy condition binds it.
 - `createPresignedPost` **does** support `["content-length-range", min, max]`, but only for a single-part POST (≤ 5 GiB), so it cannot carry the 10 GB flow.
-- Therefore TD-01's size cap is enforced at the API layer: reject `declaredSize > 10 GiB` and `partCount > 10,000` at session creation, then `HeadObjectCommand` before `CompleteMultipartUpload` to confirm the stored size.
+- Therefore TD-01's size cap is enforced at the API layer: reject `declaredSize > 10 GiB` and `partCount > 10,000` at session creation, then complete the multipart first and use `HeadObjectCommand` to confirm the stored size afterwards. A pre-complete `HeadObject` cannot succeed: the object does not exist until `CompleteMultipartUpload` runs.
 
 ### Verification / delivery
 
