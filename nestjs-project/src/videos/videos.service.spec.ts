@@ -3,6 +3,8 @@ import type { JwtPayload } from '../auth/auth.types';
 import {
   FileTooLargeException,
   InvalidPartPlanException,
+  UploadAlreadyCompletedException,
+  UploadIncompleteException,
   VideoNotFoundException,
   VideoNotReadyException,
 } from '../common/exceptions/domain.exception';
@@ -47,6 +49,9 @@ function makeStorage() {
       .mockImplementation((_k: string, _u: string, n: number) =>
         Promise.resolve({ partNumber: n, url: `https://signed/${n}` }),
       ),
+    completeMultipartUpload: jest.fn().mockResolvedValue(undefined),
+    headObject: jest.fn().mockResolvedValue(0),
+    deleteObject: jest.fn().mockResolvedValue(undefined),
   } as unknown as StorageService;
 }
 
@@ -251,6 +256,110 @@ describe('VideosService', () => {
       await expect(service.getStreamUrl(user, 'abc')).rejects.toBeInstanceOf(
         VideoNotFoundException,
       );
+    });
+  });
+
+  describe('completeUpload', () => {
+    let videoRow: {
+      id: string;
+      public_id: string;
+      storage_key: string;
+      status: VideoStatus;
+    };
+    let uploadRow: {
+      id: string;
+      video_id: string;
+      upload_id: string;
+      declared_size: string;
+      expires_at: Date;
+      completed_at: Date | null;
+      aborted_at: Date | null;
+    };
+    let uploadFindOneBy: jest.Mock;
+    let uploadSave: jest.Mock;
+    let queueAdd: jest.Mock;
+    let completeMultipartUpload: jest.Mock;
+    let headObject: jest.Mock;
+    let deleteObject: jest.Mock;
+
+    const parts = [{ part_number: 1, etag: '"etag-1"' }];
+
+    beforeEach(() => {
+      videoRow = {
+        id: 'v1',
+        public_id: 'abcdefghijk',
+        storage_key: 'videos/abcdefghijk/source',
+        status: VideoStatus.DRAFT,
+      };
+      uploadRow = {
+        id: 'u1',
+        video_id: 'v1',
+        upload_id: 'upload-1',
+        declared_size: '1024',
+        expires_at: new Date(Date.now() + 3_600_000),
+        completed_at: null,
+        aborted_at: null,
+      };
+      uploadFindOneBy = jest.fn().mockResolvedValue(uploadRow);
+      uploadSave = jest.fn(async (entity: object) => entity);
+      queueAdd = jest.fn().mockResolvedValue({});
+      completeMultipartUpload = jest.fn().mockResolvedValue(undefined);
+      headObject = jest.fn().mockResolvedValue(1024);
+      deleteObject = jest.fn().mockResolvedValue(undefined);
+
+      service = new VideosService(
+        { findOneBy: jest.fn().mockResolvedValue(videoRow) } as never,
+        {
+          findOneBy: jest.fn().mockResolvedValue({ id: 'channel-1' }),
+        } as never,
+        { findOneBy: uploadFindOneBy, save: uploadSave } as never,
+        dataSource as unknown as DataSource,
+        { completeMultipartUpload, headObject, deleteObject } as never,
+        { add: queueAdd } as never,
+      );
+    });
+
+    it('should complete the multipart upload before checking the stored size', async () => {
+      await service.completeUpload(user, 'abcdefghijk', 'upload-1', parts);
+
+      expect(completeMultipartUpload.mock.invocationCallOrder[0]).toBeLessThan(
+        headObject.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('should mark the session completed and enqueue one job on success', async () => {
+      await service.completeUpload(user, 'abcdefghijk', 'upload-1', parts);
+
+      expect(uploadRow.completed_at).toBeInstanceOf(Date);
+      expect(uploadRow.aborted_at).toBeNull();
+      expect(videoRow.status).toBe(VideoStatus.PROCESSING);
+      expect(queueAdd).toHaveBeenCalledTimes(1);
+      expect(deleteObject).not.toHaveBeenCalled();
+    });
+
+    it('should close the session, delete the object and skip enqueueing when the size differs', async () => {
+      headObject.mockResolvedValue(512);
+
+      await expect(
+        service.completeUpload(user, 'abcdefghijk', 'upload-1', parts),
+      ).rejects.toBeInstanceOf(UploadIncompleteException);
+
+      expect(uploadRow.aborted_at).toBeInstanceOf(Date);
+      expect(uploadRow.completed_at).toBeNull();
+      expect(videoRow.status).toBe(VideoStatus.DRAFT);
+      expect(deleteObject).toHaveBeenCalledWith('videos/abcdefghijk/source');
+      expect(queueAdd).not.toHaveBeenCalled();
+    });
+
+    it('should reject a closed session before touching storage', async () => {
+      uploadRow.completed_at = new Date();
+
+      await expect(
+        service.completeUpload(user, 'abcdefghijk', 'upload-1', parts),
+      ).rejects.toBeInstanceOf(UploadAlreadyCompletedException);
+
+      expect(completeMultipartUpload).not.toHaveBeenCalled();
+      expect(headObject).not.toHaveBeenCalled();
     });
   });
 

@@ -178,9 +178,12 @@ export class VideosService {
   }
 
   /**
-   * Finalizes a multipart upload: verifies the stored size against the
-   * declared size, marks the session completed and moves the video to
-   * `processing`. Job enqueueing arrives with SI-03.6.
+   * Finalizes a multipart upload. The object only exists after
+   * `CompleteMultipartUpload`, so completion runs first and the stored size is
+   * verified afterwards against the declared size. A mismatch closes the
+   * session, discards the object and fails with `UPLOAD_INCOMPLETE`; a match
+   * marks the session completed, moves the video to `processing` and enqueues
+   * the processing job.
    */
   async completeUpload(
     user: JwtPayload,
@@ -191,16 +194,19 @@ export class VideosService {
     const { video } = await this.findOwnedByPublicId(user, publicId);
     const upload = await this.requireOpenSession(video.id, uploadId);
 
-    const storedSize = await this.storage.headObject(video.storage_key);
-    if (storedSize !== Number(upload.declared_size)) {
-      throw new UploadIncompleteException();
-    }
-
     await this.storage.completeMultipartUpload(
       video.storage_key,
       uploadId,
       parts.map((p) => ({ PartNumber: p.part_number, ETag: p.etag })),
     );
+
+    const storedSize = await this.storage.headObject(video.storage_key);
+    if (storedSize !== Number(upload.declared_size)) {
+      upload.aborted_at = new Date();
+      await this.videoUploadRepository.save(upload);
+      await this.storage.deleteObject(video.storage_key);
+      throw new UploadIncompleteException();
+    }
 
     upload.completed_at = new Date();
     video.status = VideoStatus.PROCESSING;
