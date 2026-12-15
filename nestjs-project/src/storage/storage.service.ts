@@ -5,6 +5,7 @@ import {
   CompleteMultipartUploadCommand,
   CreateBucketCommand,
   CreateMultipartUploadCommand,
+  DeleteObjectCommand,
   GetObjectCommand,
   HeadBucketCommand,
   HeadObjectCommand,
@@ -123,6 +124,17 @@ export class StorageService implements OnModuleInit {
         Key: key,
         UploadId: uploadId,
       }),
+    );
+  }
+
+  /**
+   * Removes an object from the bucket. Used to discard a multipart object whose
+   * stored size does not match the declared size. Delete is idempotent: a
+   * missing key resolves without error.
+   */
+  async deleteObject(key: string): Promise<void> {
+    await this.client.send(
+      new DeleteObjectCommand({ Bucket: this.config.bucket, Key: key }),
     );
   }
 

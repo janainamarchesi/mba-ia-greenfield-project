@@ -76,6 +76,23 @@ describe('StorageService (integration)', () => {
     await expect(service.headObject(key)).resolves.toBe(payload.length);
   });
 
+  it('should delete an object and make it absent to HeadObject', async () => {
+    const key = `it/${randomBytes(6).toString('hex')}/delete.bin`;
+    const payload = randomBytes(128);
+    await service.putObjectFromStream(
+      key,
+      Readable.from(payload),
+      'application/octet-stream',
+      payload.length,
+    );
+
+    await service.deleteObject(key);
+
+    await expect(service.headObject(key)).rejects.toThrow();
+    // Delete is idempotent: deleting an absent key resolves.
+    await expect(service.deleteObject(key)).resolves.toBeUndefined();
+  });
+
   it('should return exactly the requested byte range', async () => {
     const key = `it/${randomBytes(6).toString('hex')}/range.bin`;
     const payload = randomBytes(256);

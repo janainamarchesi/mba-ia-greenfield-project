@@ -139,3 +139,20 @@
   - All four acceptance criteria verified mechanically: every cited path exists; all six Compose services are named in the doc (`minio-data` is a volume, not a service); no `TBD` remains for the queue; all eight storage/queue env keys are documented.
   - Nothing is documented that does not exist — no planned endpoints, no future files.
 
+
+---
+
+## Correção pós-entrega (2026-12-15)
+
+O parecer de devolução apontou 500 no `POST /videos/{publicId}/upload/complete` contra o MinIO real: `completeUpload` chamava `HeadObject` antes de `CompleteMultipartUpload`, mas o objeto só existe depois da finalização. Correção registrada em `docs/tasks/task-upload-complete-ordering/` e na Revision 2026-12-15 de `videos/TD-01`.
+
+- Ordem corrigida: `CompleteMultipartUpload` → `HeadObject` → comparação com `declared_size`.
+- Mismatch: `aborted_at`, `DeleteObject`, `422 UPLOAD_INCOMPLETE`; vídeo permanece `draft` e nenhum job é enfileirado.
+- `StorageService` ganhou `deleteObject` (idempotente).
+- Integração e e2e não mockam mais `headObject`/`completeMultipartUpload`; exercitam multipart real no MinIO.
+
+**Verificação pós-correção:** `npm test -- --runInBand` 225/225 (36 suites), `npm run test:e2e` 73/73 (6 suites), `lint` clean. Os totais de 218/218 e 72/72 no topo são os da entrega original.
+
+_Observação histórica:_ a nota do SI-03.5 ("verifica `HeadObject` size contra `declared_size` antes de completar o multipart") descreve o código da época; a correção acima a substitui.
+
+
